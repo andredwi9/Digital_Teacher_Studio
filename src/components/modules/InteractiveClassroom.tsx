@@ -1,0 +1,1613 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Calculator,
+  CheckCircle2,
+  Clock,
+  Dices,
+  Download,
+  Eraser,
+  FlipHorizontal2,
+  HelpCircle,
+  Maximize2,
+  Minimize2,
+  PenTool,
+  PieChart,
+  Play,
+  Pause,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Shapes,
+  Shuffle,
+  SpellCheck,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
+import {
+  CLASSROOM_QUIZ_QUESTIONS,
+  GEOMETRY_SHAPES,
+  INITIAL_FLASHCARDS,
+  MATCHING_PAIRS,
+  WORD_BUILDER_ITEMS,
+} from '../../data/sampleData';
+import type { FlashcardItem } from '../../types/studio';
+import { downloadBlob } from '../../utils/download';
+import { generateWordScrambleLetters } from '../../utils/projectUtils';
+
+type ClassroomToolId =
+  | 'whiteboard'
+  | 'fractions'
+  | 'counting'
+  | 'shapes'
+  | 'flashcards'
+  | 'matching'
+  | 'wordbuilder'
+  | 'quiz'
+  | 'randomizer'
+  | 'timer';
+
+interface Stroke {
+  tool: 'pen' | 'eraser';
+  color: string;
+  size: number;
+  points: Array<{ x: number; y: number }>;
+}
+
+interface InteractiveClassroomProps {
+  onNotify: (msg: string, type?: 'success' | 'info' | 'warning') => void;
+}
+
+const PEN_COLORS = [
+  { label: 'Navy', value: '#102C58' },
+  { label: 'Biru', value: '#2563EB' },
+  { label: 'Merah', value: '#DC2626' },
+  { label: 'Hijau', value: '#16A34A' },
+  { label: 'Kuning Tua', value: '#D97706' },
+  { label: 'Hitam', value: '#0F172A' },
+];
+
+const TOOL_TABS: Array<{
+  id: ClassroomToolId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'whiteboard', label: 'Papan Tulis', icon: PenTool },
+  { id: 'fractions', label: 'Pecahan', icon: PieChart },
+  { id: 'counting', label: 'Berhitung', icon: Calculator },
+  { id: 'shapes', label: 'Bangun Datar', icon: Shapes },
+  { id: 'flashcards', label: 'Flashcard', icon: FlipHorizontal2 },
+  { id: 'matching', label: 'Mencocokkan', icon: CheckCircle2 },
+  { id: 'wordbuilder', label: 'Susun Kata', icon: SpellCheck },
+  { id: 'quiz', label: 'Kuis', icon: HelpCircle },
+  { id: 'randomizer', label: 'Pengacak Angka', icon: Dices },
+  { id: 'timer', label: 'Timer Kelas', icon: Clock },
+];
+
+function playSoftBell() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.18);
+    gain.gain.setValueAtTime(0.18, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.9);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.92);
+  } catch {
+    // Audio playback optional
+  }
+}
+
+export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNotify }) => {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [activeTool, setActiveTool] = useState<ClassroomToolId>('whiteboard');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // 1. Digital Whiteboard state
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [drawTool, setDrawTool] = useState<'pen' | 'eraser'>('pen');
+  const [penColor, setPenColor] = useState('#102C58');
+  const [penSize, setPenSize] = useState(5);
+  const [strokes, setStrokes] = useState<Stroke[]>([]);
+  const [redoStack, setRedoStack] = useState<Stroke[]>([]);
+  const activeStrokeRef = useRef<Stroke | null>(null);
+  const isDrawingRef = useRef(false);
+
+  // 2. Fraction Simulation state
+  const [numA, setNumA] = useState(1);
+  const [denA, setDenA] = useState(2);
+  const [numB, setNumB] = useState(1);
+  const [denB, setDenB] = useState(4);
+
+  // 3. Counting Activity state
+  const [countOp, setCountOp] = useState<'+' | '-' | '×'>('+');
+  const [countA, setCountA] = useState(4);
+  const [countB, setCountB] = useState(3);
+  const [countInput, setCountInput] = useState('');
+  const [countFeedback, setCountFeedback] = useState<'idle' | 'correct' | 'wrong'>('idle');
+  const [countScore, setCountScore] = useState(0);
+
+  // 4. Geometry 2D Shapes state
+  const [selectedShapeId, setSelectedShapeId] = useState(GEOMETRY_SHAPES[0].id);
+  const [shapeScale, setShapeScale] = useState(100);
+
+  // 5. Flashcards state
+  const [cards, setCards] = useState<FlashcardItem[]>(INITIAL_FLASHCARDS);
+  const [cardIndex, setCardIndex] = useState(0);
+  const [cardFlipped, setCardFlipped] = useState(false);
+  const [newCardFront, setNewCardFront] = useState('');
+  const [newCardBack, setNewCardBack] = useState('');
+
+  // 6. Matching Game state
+  const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
+  const [matchedIds, setMatchedIds] = useState<string[]>([]);
+  const [matchError, setMatchError] = useState<string | null>(null);
+  const [matchAttempts, setMatchAttempts] = useState(0);
+  const [rightOrder, setRightOrder] = useState(() => [
+    MATCHING_PAIRS[2],
+    MATCHING_PAIRS[0],
+    MATCHING_PAIRS[4],
+    MATCHING_PAIRS[1],
+    MATCHING_PAIRS[3],
+  ]);
+
+  // 7. Word Builder state
+  const [wordIndex, setWordIndex] = useState(0);
+  const [pickedTileIndexes, setPickedTileIndexes] = useState<number[]>([]);
+  const currentWordItem = WORD_BUILDER_ITEMS[wordIndex];
+  const scrambledLetters = generateWordScrambleLetters(currentWordItem.word, wordIndex);
+  const builtWord = pickedTileIndexes.map((idx) => scrambledLetters[idx]).join('');
+
+  // 8. Quiz state
+  const [quizIndex, setQuizIndex] = useState(0);
+  const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [quizScore, setQuizScore] = useState(0);
+  const [quizFinished, setQuizFinished] = useState(false);
+
+  // 9. Random Number Picker state
+  const [randMin, setRandMin] = useState(1);
+  const [randMax, setRandMax] = useState(28);
+  const [noRepeat, setNoRepeat] = useState(true);
+  const [pickedNumber, setPickedNumber] = useState<number | null>(null);
+  const [pickedHistory, setPickedHistory] = useState<number[]>([]);
+
+  // 10. Classroom Timer state
+  const [timerSeconds, setTimerSeconds] = useState(300);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [customMinutes, setCustomMinutes] = useState(5);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && stageRef.current) {
+        await stageRef.current.requestFullscreen();
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      onNotify('Mode layar penuh tidak didukung pada jendela ini.', 'info');
+    }
+  };
+
+  // Whiteboard redraw helper
+  const redrawCanvas = (allStrokes: Stroke[], current?: Stroke | null) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle dot grid for writing guide
+    ctx.fillStyle = '#E2E8F0';
+    for (let x = 28; x < canvas.width; x += 36) {
+      for (let y = 28; y < canvas.height; y += 36) {
+        ctx.fillRect(x, y, 2, 2);
+      }
+    }
+
+    const list = current ? [...allStrokes, current] : allStrokes;
+    for (const stroke of list) {
+      if (stroke.points.length === 0) continue;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = stroke.tool === 'eraser' ? '#FFFFFF' : stroke.color;
+      ctx.lineWidth = stroke.tool === 'eraser' ? stroke.size * 3.5 : stroke.size;
+      ctx.beginPath();
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      if (stroke.points.length === 1) {
+        ctx.lineTo(stroke.points[0].x + 0.1, stroke.points[0].y + 0.1);
+      } else {
+        for (let i = 1; i < stroke.points.length; i++) {
+          ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  };
+
+  useEffect(() => {
+    if (activeTool === 'whiteboard') {
+      redrawCanvas(strokes);
+    }
+  }, [activeTool, strokes]);
+
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = getCanvasPoint(e);
+    isDrawingRef.current = true;
+    activeStrokeRef.current = {
+      tool: drawTool,
+      color: penColor,
+      size: penSize,
+      points: [pt],
+    };
+    redrawCanvas(strokes, activeStrokeRef.current);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingRef.current || !activeStrokeRef.current) return;
+    const pt = getCanvasPoint(e);
+    activeStrokeRef.current.points.push(pt);
+    redrawCanvas(strokes, activeStrokeRef.current);
+  };
+
+  const handlePointerUp = () => {
+    if (!isDrawingRef.current || !activeStrokeRef.current) return;
+    const finished = activeStrokeRef.current;
+    isDrawingRef.current = false;
+    activeStrokeRef.current = null;
+    setStrokes((prev) => [...prev, finished]);
+    setRedoStack([]);
+  };
+
+  const handleUndo = () => {
+    if (strokes.length === 0) return;
+    const last = strokes[strokes.length - 1];
+    setStrokes((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev, last]);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const restored = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setStrokes((prev) => [...prev, restored]);
+  };
+
+  const handleClearCanvas = () => {
+    setStrokes([]);
+    setRedoStack([]);
+  };
+
+  const handleSaveWhiteboardPng = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      downloadBlob(blob, `papan-interaktif-${Date.now()}.png`);
+      onNotify('Gambar papan tulis berhasil disimpan (PNG).', 'success');
+    }, 'image/png');
+  };
+
+  // Timer tick effect
+  useEffect(() => {
+    if (!timerRunning) return;
+    if (timerSeconds <= 0) {
+      setTimerRunning(false);
+      playSoftBell();
+      onNotify('Waktu aktivitas kelas selesai!', 'info');
+      return;
+    }
+    const id = window.setInterval(() => {
+      setTimerSeconds((s) => (s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerRunning, timerSeconds, onNotify]);
+
+  // Counting helpers
+  const expectedCountAnswer =
+    countOp === '+' ? countA + countB : countOp === '-' ? countA - countB : countA * countB;
+
+  const generateNewCountingProblem = (op = countOp) => {
+    let a = Math.floor(Math.random() * 9) + 2;
+    let b = Math.floor(Math.random() * 8) + 1;
+    if (op === '-' && b > a) {
+      [a, b] = [b, a];
+    }
+    if (op === '×') {
+      a = Math.floor(Math.random() * 6) + 2;
+      b = Math.floor(Math.random() * 6) + 2;
+    }
+    setCountA(a);
+    setCountB(b);
+    setCountInput('');
+    setCountFeedback('idle');
+  };
+
+  const checkCountingAnswer = (e: React.FormEvent) => {
+    e.preventDefault();
+    const numeric = Number(countInput);
+    if (!countInput.trim() || Number.isNaN(numeric)) return;
+    if (numeric === expectedCountAnswer) {
+      setCountFeedback('correct');
+      setCountScore((s) => s + 1);
+    } else {
+      setCountFeedback('wrong');
+    }
+  };
+
+  // Fraction comparison helper
+  const valA = numA / denA;
+  const valB = numB / denB;
+  const fractionRelation =
+    Math.abs(valA - valB) < 0.0001
+      ? '='
+      : valA > valB
+      ? '>'
+      : '<';
+
+  // Randomizer handler
+  const handlePickRandomNumber = () => {
+    const min = Math.min(randMin, randMax);
+    const max = Math.max(randMin, randMax);
+    const pool: number[] = [];
+    for (let n = min; n <= max; n++) {
+      if (!noRepeat || !pickedHistory.includes(n)) {
+        pool.push(n);
+      }
+    }
+    if (pool.length === 0) {
+      onNotify('Semua nomor dalam rentang sudah terpanggil. Klik Reset Riwayat.', 'info');
+      return;
+    }
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    setPickedNumber(chosen);
+    setPickedHistory((prev) => [chosen, ...prev]);
+  };
+
+  const formatClock = (totalSec: number) => {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const selectedShape =
+    GEOMETRY_SHAPES.find((s) => s.id === selectedShapeId) ?? GEOMETRY_SHAPES[0];
+
+  const currentQuestion = CLASSROOM_QUIZ_QUESTIONS[quizIndex];
+
+  // Pie slice SVG helper for fractions
+  const renderFractionPie = (num: number, den: number, fill: string) => {
+    const cx = 80;
+    const cy = 80;
+    const r = 70;
+    if (den === 1) {
+      return (
+        <svg viewBox="0 0 160 160" className="h-36 w-36">
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill={num >= 1 ? fill : '#F1F5F9'}
+            stroke="#102C58"
+            strokeWidth="2.5"
+          />
+        </svg>
+      );
+    }
+
+    const slices = Array.from({ length: den }, (_, i) => {
+      const startAngle = (i * 2 * Math.PI) / den - Math.PI / 2;
+      const endAngle = ((i + 1) * 2 * Math.PI) / den - Math.PI / 2;
+      const x1 = cx + r * Math.cos(startAngle);
+      const y1 = cy + r * Math.sin(startAngle);
+      const x2 = cx + r * Math.cos(endAngle);
+      const y2 = cy + r * Math.sin(endAngle);
+      const largeArc = endAngle - startAngle > Math.PI ? 1 : 0;
+      const d = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+      return (
+        <path
+          key={i}
+          d={d}
+          fill={i < num ? fill : '#F1F5F9'}
+          stroke="#102C58"
+          strokeWidth="2"
+        />
+      );
+    });
+
+    return (
+      <svg viewBox="0 0 160 160" className="h-36 w-36" aria-label={`Diagram lingkaran ${num} per ${den}`}>
+        {slices}
+      </svg>
+    );
+  };
+
+  return (
+    <div
+      ref={stageRef}
+      className={`space-y-5 ${
+        isFullscreen ? 'min-h-screen overflow-y-auto bg-[#F8FAFC] p-6' : ''
+      }`}
+    >
+      {/* Header + Fullscreen toggle */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-xs font-semibold text-[#2563EB]">
+            Modul 02 · Papan Interaktif Digital (PID)
+          </p>
+          <h1 className="mt-1 text-2xl font-bold text-[#102C58]">Interactive Classroom</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Alat bantu mengajar interaktif siap sentuh (touchscreen & mouse) untuk layar PID, proyektor, atau tablet kelas.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#102C58] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2245] whitespace-nowrap shrink-0"
+        >
+          {isFullscreen ? (
+            <>
+              <Minimize2 className="h-4 w-4" />
+              Keluar Layar Penuh
+            </>
+          ) : (
+            <>
+              <Maximize2 className="h-4 w-4" />
+              Mode Layar Penuh PID
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Tool Selector Strip */}
+      <div
+        role="tablist"
+        aria-label="Alat Interactive Classroom"
+        className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-2"
+      >
+        {TOOL_TABS.map((tool) => {
+          const Icon = tool.icon;
+          const active = activeTool === tool.id;
+          return (
+            <button
+              key={tool.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTool(tool.id)}
+              className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              {tool.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1. DIGITAL WHITEBOARD */}
+      {activeTool === 'whiteboard' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDrawTool('pen')}
+                className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                  drawTool === 'pen'
+                    ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                <PenTool className="h-4 w-4" />
+                Pena
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawTool('eraser')}
+                className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                  drawTool === 'eraser'
+                    ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                <Eraser className="h-4 w-4" />
+                Penghapus
+              </button>
+
+              <div className="flex items-center gap-1.5 border-l border-slate-200 pl-2">
+                {PEN_COLORS.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    aria-label={`Warna pena ${c.label}`}
+                    onClick={() => {
+                      setPenColor(c.value);
+                      setDrawTool('pen');
+                    }}
+                    className={`h-8 w-8 rounded-full border-2 transition-transform ${
+                      penColor === c.value && drawTool === 'pen'
+                        ? 'scale-110 border-[#F5B82E] ring-2 ring-[#102C58]/30'
+                        : 'border-slate-200'
+                    }`}
+                    style={{ backgroundColor: c.value }}
+                  />
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 border-l border-slate-200 pl-2">
+                <label htmlFor="wb-size" className="text-xs font-medium text-slate-600 tabular-nums">
+                  Tebal: {penSize}px
+                </label>
+                <input
+                  id="wb-size"
+                  type="range"
+                  min={2}
+                  max={18}
+                  value={penSize}
+                  onChange={(e) => setPenSize(Number(e.target.value))}
+                  className="w-24 accent-[#2563EB]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={strokes.length === 0}
+                aria-label="Urungkan goresan"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Undo2 className="h-4 w-4" />
+                Undo
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                aria-label="Ulangi goresan"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Redo2 className="h-4 w-4" />
+                Redo
+              </button>
+              <button
+                type="button"
+                onClick={handleClearCanvas}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                Bersihkan
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveWhiteboardPng}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#102C58] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0C2245]"
+              >
+                <Download className="h-4 w-4" />
+                Simpan PNG
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
+            <canvas
+              ref={canvasRef}
+              width={1120}
+              height={540}
+              data-testid="whiteboard-canvas"
+              data-strokes={strokes.length}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className="block h-[360px] w-full cursor-crosshair touch-none sm:h-[460px]"
+            />
+          </div>
+          <p className="text-xs text-slate-500 tabular-nums">
+            Dukungan penuh mouse, stylus, dan layar sentuh PID · Jumlah goresan aktif: {strokes.length}
+          </p>
+        </section>
+      )}
+
+      {/* 2. SIMULASI PECAHAN */}
+      {activeTool === 'fractions' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-6">
+          <div>
+            <h2 className="text-lg font-bold text-[#102C58]">
+              Simulasi Perbandingan Pecahan Interaktif
+            </h2>
+            <p className="text-sm text-slate-600">
+              Geser pembilang dan penyebut untuk membantu murid melihat langsung ukuran bagian utuh dari dua pecahan.
+            </p>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-11 lg:items-center">
+            {/* Fraction A */}
+            <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-slate-50/60 p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#102C58]">Pecahan A</h3>
+                <span className="font-mono text-2xl font-bold text-[#2563EB] tabular-nums">
+                  {numA}/{denA}
+                </span>
+              </div>
+
+              <div className="flex flex-col items-center gap-4">
+                {renderFractionPie(numA, denA, '#2563EB')}
+                {/* Bar model */}
+                <div className="grid w-full overflow-hidden rounded-lg border-2 border-[#102C58]" style={{ gridTemplateColumns: `repeat(${denA}, minmax(0, 1fr))` }}>
+                  {Array.from({ length: denA }, (_, i) => (
+                    <div
+                      key={i}
+                      className={`h-8 border-r last:border-r-0 border-[#102C58] ${
+                        i < numA ? 'bg-[#2563EB]' : 'bg-white'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-1">
+                <div>
+                  <label htmlFor="frac-a-num" className="flex justify-between text-xs font-semibold text-slate-700 tabular-nums">
+                    <span>Pembilang A</span>
+                    <span>{numA}</span>
+                  </label>
+                  <input
+                    id="frac-a-num"
+                    type="range"
+                    min={0}
+                    max={denA}
+                    value={numA}
+                    onChange={(e) => setNumA(Number(e.target.value))}
+                    className="mt-1 w-full accent-[#2563EB]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="frac-a-den" className="flex justify-between text-xs font-semibold text-slate-700 tabular-nums">
+                    <span>Penyebut A (jumlah potongan)</span>
+                    <span>{denA}</span>
+                  </label>
+                  <input
+                    id="frac-a-den"
+                    type="range"
+                    min={1}
+                    max={12}
+                    value={denA}
+                    onChange={(e) => {
+                      const nextDen = Number(e.target.value);
+                      setDenA(nextDen);
+                      if (numA > nextDen) setNumA(nextDen);
+                    }}
+                    className="mt-1 w-full accent-[#102C58]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Comparison Symbol */}
+            <div className="lg:col-span-1 flex flex-col items-center justify-center py-2">
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#102C58] text-3xl font-extrabold text-[#F5B82E]">
+                {fractionRelation}
+              </div>
+              <p className="mt-2 text-center text-xs font-semibold text-slate-600">
+                {fractionRelation === '='
+                  ? 'Senilai'
+                  : fractionRelation === '>'
+                  ? 'Lebih besar'
+                  : 'Lebih kecil'}
+              </p>
+            </div>
+
+            {/* Fraction B */}
+            <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-slate-50/60 p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#102C58]">Pecahan B</h3>
+                <span className="font-mono text-2xl font-bold text-[#D97706] tabular-nums">
+                  {numB}/{denB}
+                </span>
+              </div>
+
+              <div className="flex flex-col items-center gap-4">
+                {renderFractionPie(numB, denB, '#F5B82E')}
+                <div className="grid w-full overflow-hidden rounded-lg border-2 border-[#102C58]" style={{ gridTemplateColumns: `repeat(${denB}, minmax(0, 1fr))` }}>
+                  {Array.from({ length: denB }, (_, i) => (
+                    <div
+                      key={i}
+                      className={`h-8 border-r last:border-r-0 border-[#102C58] ${
+                        i < numB ? 'bg-[#F5B82E]' : 'bg-white'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-1">
+                <div>
+                  <label htmlFor="frac-b-num" className="flex justify-between text-xs font-semibold text-slate-700 tabular-nums">
+                    <span>Pembilang B</span>
+                    <span>{numB}</span>
+                  </label>
+                  <input
+                    id="frac-b-num"
+                    type="range"
+                    min={0}
+                    max={denB}
+                    value={numB}
+                    onChange={(e) => setNumB(Number(e.target.value))}
+                    className="mt-1 w-full accent-[#D97706]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="frac-b-den" className="flex justify-between text-xs font-semibold text-slate-700 tabular-nums">
+                    <span>Penyebut B (jumlah potongan)</span>
+                    <span>{denB}</span>
+                  </label>
+                  <input
+                    id="frac-b-den"
+                    type="range"
+                    min={1}
+                    max={12}
+                    value={denB}
+                    onChange={(e) => {
+                      const nextDen = Number(e.target.value);
+                      setDenB(nextDen);
+                      if (numB > nextDen) setNumB(nextDen);
+                    }}
+                    className="mt-1 w-full accent-[#102C58]"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p className="text-center text-sm font-medium text-slate-700 tabular-nums">
+            Kesimpulan visual: <strong>{numA}/{denA}</strong> ({Math.round(valA * 100)}%) <strong>{fractionRelation}</strong> <strong>{numB}/{denB}</strong> ({Math.round(valB * 100)}%)
+          </p>
+        </section>
+      )}
+
+      {/* 3. AKTIVITAS BERHITUNG */}
+      {activeTool === 'counting' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#102C58]">Aktivitas Berhitung Visual</h2>
+              <p className="text-sm text-slate-600">
+                Latihan penjumlahan, pengurangan, dan perkalian menggunakan balok hitung konkret.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {(['+', '-', '×'] as const).map((op) => (
+                <button
+                  key={op}
+                  type="button"
+                  onClick={() => {
+                    setCountOp(op);
+                    generateNewCountingProblem(op);
+                  }}
+                  className={`min-h-10 min-w-11 rounded-lg border text-base font-bold ${
+                    countOp === op
+                      ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                      : 'border-slate-300 bg-white text-slate-700'
+                  }`}
+                >
+                  {op}
+                </button>
+              ))}
+              <span className="ml-2 text-sm font-bold text-[#16A34A] tabular-nums">
+                Skor: {countScore}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center space-y-5">
+            <div className="flex flex-wrap items-center justify-center gap-6">
+              <div>
+                <p className="text-xs font-semibold text-slate-500">Kelompok 1</p>
+                <div className="mt-2 flex max-w-[220px] flex-wrap justify-center gap-1.5">
+                  {Array.from({ length: countA }, (_, i) => (
+                    <span key={i} className="h-7 w-7 rounded-md bg-[#2563EB]" />
+                  ))}
+                </div>
+              </div>
+              <span className="text-4xl font-extrabold text-[#102C58]">{countOp}</span>
+              <div>
+                <p className="text-xs font-semibold text-slate-500">Kelompok 2</p>
+                <div className="mt-2 flex max-w-[220px] flex-wrap justify-center gap-1.5">
+                  {Array.from({ length: countB }, (_, i) => (
+                    <span key={i} className="h-7 w-7 rounded-md bg-[#F5B82E]" />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <p className="font-mono text-4xl font-extrabold text-[#102C58] tabular-nums">
+              {countA} {countOp} {countB} = ?
+            </p>
+
+            <form onSubmit={checkCountingAnswer} className="mx-auto flex max-w-sm items-center gap-2">
+              <input
+                type="number"
+                aria-label="Jawaban berhitung"
+                value={countInput}
+                onChange={(e) => {
+                  setCountInput(e.target.value);
+                  setCountFeedback('idle');
+                }}
+                placeholder="Ketik jawaban..."
+                className="min-h-12 flex-1 rounded-lg border border-slate-300 bg-white px-4 text-center font-mono text-xl font-bold text-[#102C58] focus:border-[#2563EB] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="min-h-12 rounded-lg bg-[#2563EB] px-5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+              >
+                Periksa
+              </button>
+            </form>
+
+            {countFeedback === 'correct' && (
+              <p className="text-sm font-bold text-[#16A34A]">
+                Hebat! Jawaban {expectedCountAnswer} benar.
+              </p>
+            )}
+            {countFeedback === 'wrong' && (
+              <p className="text-sm font-semibold text-amber-700">
+                Hampir tepat! Coba hitung kembali balok warna di atas bersama-sama.
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={() => generateNewCountingProblem()}
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Shuffle className="h-4 w-4" />
+              Soal Baru
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 4. PENGENALAN BANGUN DATAR */}
+      {activeTool === 'shapes' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#102C58]">Pengenalan Bangun Datar</h2>
+              <p className="text-sm text-slate-600">
+                Pilih bangun datar untuk mengamati jumlah sisi, sudut, rumus, dan contoh benda nyata di sekitar kelas.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {GEOMETRY_SHAPES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSelectedShapeId(s.id)}
+                  className={`min-h-10 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                    selectedShapeId === s.id
+                      ? 'border-[#102C58] bg-[#102C58] text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {s.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid gap-6 md:grid-cols-2 md:items-center">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50/70 p-8">
+              <svg
+                viewBox="0 0 240 240"
+                className="h-56 w-56 transition-transform"
+                style={{ transform: `scale(${shapeScale / 100})` }}
+                aria-label={`Ilustrasi bangun datar ${selectedShape.name}`}
+              >
+                {selectedShape.id === 'persegi' && (
+                  <rect x="45" y="45" width="150" height="150" fill="#DBEAFE" stroke="#102C58" strokeWidth="5" />
+                )}
+                {selectedShape.id === 'persegi-panjang' && (
+                  <rect x="25" y="65" width="190" height="110" fill="#DBEAFE" stroke="#102C58" strokeWidth="5" />
+                )}
+                {selectedShape.id === 'segitiga' && (
+                  <polygon points="120,35 205,195 35,195" fill="#FEF3C7" stroke="#102C58" strokeWidth="5" />
+                )}
+                {selectedShape.id === 'lingkaran' && (
+                  <circle cx="120" cy="120" r="80" fill="#DBEAFE" stroke="#102C58" strokeWidth="5" />
+                )}
+                {selectedShape.id === 'belah-ketupat' && (
+                  <polygon points="120,30 205,120 120,210 35,120" fill="#FEF3C7" stroke="#102C58" strokeWidth="5" />
+                )}
+              </svg>
+
+              <div className="mt-4 w-full max-w-xs">
+                <label htmlFor="shape-scale" className="flex justify-between text-xs font-semibold text-slate-600 tabular-nums">
+                  <span>Ukuran Visual</span>
+                  <span>{shapeScale}%</span>
+                </label>
+                <input
+                  id="shape-scale"
+                  type="range"
+                  min={60}
+                  max={115}
+                  value={shapeScale}
+                  onChange={(e) => setShapeScale(Number(e.target.value))}
+                  className="mt-1 w-full accent-[#2563EB]"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <h3 className="text-2xl font-bold text-[#102C58]">{selectedShape.name}</h3>
+              <p className="text-sm leading-relaxed text-slate-700">{selectedShape.description}</p>
+              <dl className="grid grid-cols-2 gap-3 border-y border-slate-100 py-4 text-sm tabular-nums">
+                <div>
+                  <dt className="text-xs text-slate-500">Jumlah Sisi</dt>
+                  <dd className="mt-0.5 text-lg font-bold text-[#102C58]">{selectedShape.sides}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-slate-500">Jumlah Titik Sudut</dt>
+                  <dd className="mt-0.5 text-lg font-bold text-[#102C58]">{selectedShape.corners}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-slate-500">Rumus Luas</dt>
+                  <dd className="mt-0.5 font-mono text-xs font-semibold text-[#2563EB]">
+                    {selectedShape.formulaArea}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-slate-500">Rumus Keliling</dt>
+                  <dd className="mt-0.5 font-mono text-xs font-semibold text-[#2563EB]">
+                    {selectedShape.formulaPerimeter}
+                  </dd>
+                </div>
+              </dl>
+              <div>
+                <p className="text-xs font-semibold text-slate-500">Contoh Benda di Sekitar Kita</p>
+                <p className="mt-1 text-sm font-medium text-slate-800">{selectedShape.realWorld}</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 5. FLASHCARD */}
+      {activeTool === 'flashcards' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-[#102C58]">Kartu Belajar (Flashcard)</h2>
+              <p className="text-sm text-slate-600">
+                Ketuk kartu untuk membalik pertanyaan dan penjelasan. Guru juga dapat menambahkan kartu baru.
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-slate-500 tabular-nums">
+              Kartu {cardIndex + 1} dari {cards.length} · {cards[cardIndex]?.category}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCardFlipped((f) => !f)}
+            className={`flex min-h-[220px] w-full flex-col items-center justify-center rounded-2xl border-2 p-8 text-center transition-colors ${
+              cardFlipped
+                ? 'border-[#2563EB] bg-blue-50/70 text-[#102C58]'
+                : 'border-[#102C58] bg-[#102C58] text-white'
+            }`}
+          >
+            <span className={`text-xs font-semibold ${cardFlipped ? 'text-[#2563EB]' : 'text-[#F5B82E]'}`}>
+              {cardFlipped ? 'Sisi Jawaban · Ketuk untuk kembali' : 'Sisi Konsep · Ketuk untuk balik'}
+            </span>
+            <p className="mt-3 max-w-xl text-xl font-bold leading-snug sm:text-2xl">
+              {cardFlipped ? cards[cardIndex]?.back : cards[cardIndex]?.front}
+            </p>
+          </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCardIndex((i) => (i - 1 + cards.length) % cards.length);
+                  setCardFlipped(false);
+                }}
+                className="min-h-10 rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Sebelumnya
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCardIndex((i) => (i + 1) % cards.length);
+                  setCardFlipped(false);
+                }}
+                className="min-h-10 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+              >
+                Kartu Berikutnya
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCardIndex(Math.floor(Math.random() * cards.length));
+                setCardFlipped(false);
+              }}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Shuffle className="h-4 w-4" />
+              Acak Kartu
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newCardFront.trim() || !newCardBack.trim()) return;
+              const next: FlashcardItem = {
+                id: `fc-${Date.now()}`,
+                front: newCardFront.trim(),
+                back: newCardBack.trim(),
+                category: 'Buatan Guru',
+              };
+              setCards((prev) => [...prev, next]);
+              setCardIndex(cards.length);
+              setCardFlipped(false);
+              setNewCardFront('');
+              setNewCardBack('');
+              onNotify('Flashcard baru ditambahkan ke sesi kelas.', 'success');
+            }}
+            className="grid gap-2.5 border-t border-slate-100 pt-4 sm:grid-cols-12"
+          >
+            <input
+              type="text"
+              value={newCardFront}
+              onChange={(e) => setNewCardFront(e.target.value)}
+              placeholder="Sisi depan (kata/soal)..."
+              className="sm:col-span-4 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-800"
+            />
+            <input
+              type="text"
+              value={newCardBack}
+              onChange={(e) => setNewCardBack(e.target.value)}
+              placeholder="Sisi belakang (arti/penjelasan)..."
+              className="sm:col-span-6 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-800"
+            />
+            <button
+              type="submit"
+              className="sm:col-span-2 inline-flex min-h-10 items-center justify-center gap-1 rounded-lg bg-[#102C58] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0C2245]"
+            >
+              <Plus className="h-4 w-4" />
+              Tambah
+            </button>
+          </form>
+        </section>
+      )}
+
+      {/* 6. PERMAINAN MENCOCOKKAN */}
+      {activeTool === 'matching' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#102C58]">Permainan Mencocokkan Pasangan</h2>
+              <p className="text-sm text-slate-600">
+                Pilih satu konsep di kolom kiri, lalu ketuk penjelasan yang tepat di kolom kanan.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                Cocok: {matchedIds.length}/{MATCHING_PAIRS.length} · Percobaan: {matchAttempts}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMatchedIds([]);
+                  setSelectedLeft(null);
+                  setMatchError(null);
+                  setMatchAttempts(0);
+                  setRightOrder((prev) => [...prev].reverse());
+                }}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Ulangi
+              </button>
+            </div>
+          </div>
+
+          {matchError && (
+            <p className="text-sm font-medium text-amber-700">{matchError}</p>
+          )}
+          {matchedIds.length === MATCHING_PAIRS.length && (
+            <p className="text-sm font-bold text-[#16A34A]">
+              Luar biasa! Seluruh {MATCHING_PAIRS.length} pasangan berhasil dicocokkan dengan tepat.
+            </p>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold text-slate-500">Kolom Konsep</p>
+              {MATCHING_PAIRS.map((item) => {
+                const isMatched = matchedIds.includes(item.id);
+                const isSelected = selectedLeft === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={isMatched}
+                    onClick={() => {
+                      setSelectedLeft(item.id);
+                      setMatchError(null);
+                    }}
+                    className={`min-h-12 w-full rounded-xl border px-4 py-3 text-left text-sm font-bold transition-colors ${
+                      isMatched
+                        ? 'border-[#16A34A] bg-green-50 text-[#16A34A]'
+                        : isSelected
+                        ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                        : 'border-slate-300 bg-white text-[#102C58] hover:border-[#2563EB]'
+                    }`}
+                  >
+                    {isMatched ? `✓ ${item.left}` : item.left}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold text-slate-500">Kolom Penjelasan</p>
+              {rightOrder.map((item) => {
+                const isMatched = matchedIds.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={isMatched || !selectedLeft}
+                    onClick={() => {
+                      if (!selectedLeft) return;
+                      setMatchAttempts((a) => a + 1);
+                      if (selectedLeft === item.id) {
+                        setMatchedIds((prev) => [...prev, item.id]);
+                        setSelectedLeft(null);
+                        setMatchError(null);
+                      } else {
+                        setMatchError('Pasangan belum tepat. Amati kembali arti konsep yang dipilih!');
+                      }
+                    }}
+                    className={`min-h-12 w-full rounded-xl border px-4 py-3 text-left text-sm font-medium transition-colors ${
+                      isMatched
+                        ? 'border-[#16A34A] bg-green-50 text-[#16A34A]'
+                        : selectedLeft
+                        ? 'border-slate-300 bg-white text-slate-800 hover:border-[#2563EB] hover:bg-blue-50/40'
+                        : 'border-slate-200 bg-slate-50 text-slate-500'
+                    }`}
+                  >
+                    {item.right}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 7. AKTIVITAS MENYUSUN KATA */}
+      {activeTool === 'wordbuilder' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-[#102C58]">Aktivitas Menyusun Kata (Literasi)</h2>
+              <p className="text-sm text-slate-600">
+                Ketuk kartu huruf secara berurutan untuk membentuk kata sesuai petunjuk.
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-slate-500 tabular-nums">
+              Kata {wordIndex + 1} dari {WORD_BUILDER_ITEMS.length}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center space-y-5">
+            <p className="text-sm font-medium text-slate-700">
+              Petunjuk: <strong>{currentWordItem.hint}</strong>
+            </p>
+
+            {/* Answer slots */}
+            <div className="flex flex-wrap justify-center gap-2">
+              {currentWordItem.word.split('').map((_, idx) => (
+                <div
+                  key={idx}
+                  className="flex h-12 w-12 items-center justify-center rounded-lg border-2 border-[#102C58] bg-white font-mono text-xl font-extrabold text-[#102C58]"
+                >
+                  {builtWord[idx] ?? ''}
+                </div>
+              ))}
+            </div>
+
+            {/* Scrambled letter buttons */}
+            <div className="flex flex-wrap justify-center gap-2 pt-2">
+              {scrambledLetters.map((letter, idx) => {
+                const used = pickedTileIndexes.includes(idx);
+                return (
+                  <button
+                    key={`${wordIndex}-${idx}`}
+                    type="button"
+                    disabled={used}
+                    onClick={() => setPickedTileIndexes((prev) => [...prev, idx])}
+                    className={`h-12 w-12 rounded-xl border text-lg font-extrabold transition-colors ${
+                      used
+                        ? 'border-slate-200 bg-slate-200 text-slate-400'
+                        : 'border-[#2563EB] bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                    }`}
+                  >
+                    {letter}
+                  </button>
+                );
+              })}
+            </div>
+
+            {builtWord.length === currentWordItem.word.length && (
+              <p
+                className={`text-sm font-bold ${
+                  builtWord === currentWordItem.word ? 'text-[#16A34A]' : 'text-amber-700'
+                }`}
+              >
+                {builtWord === currentWordItem.word
+                  ? `Benar! Kata yang terbentuk adalah ${currentWordItem.word}.`
+                  : 'Susunan huruf belum tepat. Ketuk Hapus atau Ulangi untuk mencoba lagi.'}
+              </p>
+            )}
+
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPickedTileIndexes((prev) => prev.slice(0, -1))}
+                disabled={pickedTileIndexes.length === 0}
+                className="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40"
+              >
+                Hapus 1 Huruf
+              </button>
+              <button
+                type="button"
+                onClick={() => setPickedTileIndexes([])}
+                className="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Ulangi Kata Ini
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWordIndex((i) => (i + 1) % WORD_BUILDER_ITEMS.length);
+                  setPickedTileIndexes([]);
+                }}
+                className="min-h-10 rounded-lg bg-[#102C58] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2245]"
+              >
+                Kata Berikutnya
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 8. KUIS DENGAN UMPAN BALIK */}
+      {activeTool === 'quiz' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-[#102C58]">Kuis Kelas dengan Umpan Balik Langsung</h2>
+              <p className="text-sm text-slate-600">
+                Gunakan di akhir pelajaran untuk mengecek pemahaman murid disertai pembahasan yang ramah anak.
+              </p>
+            </div>
+            <span className="text-xs font-bold text-[#102C58] tabular-nums">
+              Skor: {quizScore}/{CLASSROOM_QUIZ_QUESTIONS.length}
+            </span>
+          </div>
+
+          {quizFinished ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center space-y-4">
+              <p className="text-xs font-semibold text-[#16A34A]">Sesi Kuis Selesai</p>
+              <p className="text-3xl font-extrabold text-[#102C58] tabular-nums">
+                {quizScore} / {CLASSROOM_QUIZ_QUESTIONS.length} Jawaban Benar
+              </p>
+              <p className="mx-auto max-w-md text-sm text-slate-600">
+                Apresiasi seluruh murid yang sudah berani mencoba dan berdiskusi. Diskusikan kembali soal yang masih menantang.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuizIndex(0);
+                  setSelectedOption(null);
+                  setQuizScore(0);
+                  setQuizFinished(false);
+                }}
+                className="min-h-10 rounded-lg bg-[#2563EB] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+              >
+                Mulai Kuis dari Awal
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-xs font-semibold text-slate-500 tabular-nums">
+                Pertanyaan {quizIndex + 1} dari {CLASSROOM_QUIZ_QUESTIONS.length}
+              </p>
+              <h3 className="text-lg font-bold leading-snug text-[#102C58]">
+                {currentQuestion.question}
+              </h3>
+
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {currentQuestion.options.map((opt, idx) => {
+                  const answered = selectedOption !== null;
+                  const isCorrect = idx === currentQuestion.correctIndex;
+                  const isChosen = idx === selectedOption;
+                  let style = 'border-slate-300 bg-white text-slate-800 hover:border-[#2563EB]';
+                  if (answered) {
+                    if (isCorrect) style = 'border-[#16A34A] bg-green-50 text-[#16A34A] font-bold';
+                    else if (isChosen) style = 'border-red-400 bg-red-50 text-red-700';
+                    else style = 'border-slate-200 bg-slate-50 text-slate-500';
+                  }
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={answered}
+                      onClick={() => {
+                        setSelectedOption(idx);
+                        if (idx === currentQuestion.correctIndex) {
+                          setQuizScore((s) => s + 1);
+                        }
+                      }}
+                      className={`min-h-12 rounded-xl border px-4 py-3 text-left text-sm transition-colors ${style}`}
+                    >
+                      {String.fromCharCode(65 + idx)}. {opt}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedOption !== null && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                  <p
+                    className={`text-sm font-bold ${
+                      selectedOption === currentQuestion.correctIndex
+                        ? 'text-[#16A34A]'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    {selectedOption === currentQuestion.correctIndex
+                      ? 'Tepat sekali!'
+                      : 'Belum tepat, mari lihat pembahasannya:'}
+                  </p>
+                  <p className="text-sm text-slate-700">{currentQuestion.explanation}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (quizIndex + 1 < CLASSROOM_QUIZ_QUESTIONS.length) {
+                        setQuizIndex((i) => i + 1);
+                        setSelectedOption(null);
+                      } else {
+                        setQuizFinished(true);
+                      }
+                    }}
+                    className="min-h-10 rounded-lg bg-[#102C58] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2245]"
+                  >
+                    {quizIndex + 1 < CLASSROOM_QUIZ_QUESTIONS.length
+                      ? 'Soal Berikutnya'
+                      : 'Lihat Hasil Akhir'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 9. RANDOM NUMBER PICKER */}
+      {activeTool === 'randomizer' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          <div>
+            <h2 className="text-lg font-bold text-[#102C58]">Pengacak Nomor Absen Murid</h2>
+            <p className="text-sm text-slate-600">
+              Pilih nomor giliran maju ke PID secara adil dan merata tanpa mengulang nomor yang sudah dipanggil.
+            </p>
+          </div>
+
+          <div className="grid gap-6 md:grid-cols-2 md:items-center">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-[#102C58] p-8 text-white">
+              <p className="text-xs font-semibold text-[#F5B82E]">Nomor Terpilih</p>
+              <p className="mt-2 font-mono text-7xl font-extrabold tabular-nums">
+                {pickedNumber !== null ? pickedNumber : '—'}
+              </p>
+              <button
+                type="button"
+                onClick={handlePickRandomNumber}
+                className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#F5B82E] px-6 py-2.5 text-sm font-bold text-[#102C58] hover:bg-[#E0A21A]"
+              >
+                <Dices className="h-5 w-5" />
+                Acak Nomor Sekarang
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="rand-min" className="block text-xs font-semibold text-slate-700">
+                    Nomor Awal
+                  </label>
+                  <input
+                    id="rand-min"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={randMin}
+                    onChange={(e) => setRandMin(Number(e.target.value))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="rand-max" className="block text-xs font-semibold text-slate-700">
+                    Nomor Akhir (Jumlah Murid)
+                  </label>
+                  <input
+                    id="rand-max"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={randMax}
+                    onChange={(e) => setRandMax(Number(e.target.value))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={noRepeat}
+                  onChange={(e) => setNoRepeat(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-[#2563EB]"
+                />
+                Jangan ulangi nomor yang sudah terpanggil
+              </label>
+
+              <div className="border-t border-slate-100 pt-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-slate-600 tabular-nums">
+                    Riwayat Terpanggil ({pickedHistory.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickedHistory([]);
+                      setPickedNumber(null);
+                    }}
+                    className="text-xs font-semibold text-[#2563EB] hover:underline"
+                  >
+                    Reset Riwayat
+                  </button>
+                </div>
+                <p className="mt-2 font-mono text-sm text-slate-700 tabular-nums">
+                  {pickedHistory.length > 0 ? pickedHistory.join(' · ') : 'Belum ada nomor dipanggil'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 10. CLASSROOM TIMER */}
+      {activeTool === 'timer' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          <div>
+            <h2 className="text-lg font-bold text-[#102C58]">Pengatur Waktu Kelas (Classroom Timer)</h2>
+            <p className="text-sm text-slate-600">
+              Tampilkan hitung mundur besar agar murid mudah mengatur waktu diskusi kelompok atau latihan mandiri.
+            </p>
+          </div>
+
+          <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-[#102C58] p-8 text-white">
+            <p className="font-mono text-6xl font-extrabold tracking-tight tabular-nums sm:text-7xl">
+              {formatClock(timerSeconds)}
+            </p>
+
+            <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setTimerRunning((r) => !r)}
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#F5B82E] px-6 py-2.5 text-sm font-bold text-[#102C58] hover:bg-[#E0A21A]"
+              >
+                {timerRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                {timerRunning ? 'Jeda' : 'Mulai'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTimerRunning(false);
+                  setTimerSeconds(customMinutes * 60);
+                }}
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-white/25 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-slate-600">Preset Cepat:</span>
+              {[1, 3, 5, 10, 15].map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => {
+                    setTimerRunning(false);
+                    setCustomMinutes(mins);
+                    setTimerSeconds(mins * 60);
+                  }}
+                  className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 tabular-nums"
+                >
+                  {mins} menit
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="custom-timer-min" className="text-xs font-semibold text-slate-600">
+                Atur menit:
+              </label>
+              <input
+                id="custom-timer-min"
+                type="number"
+                min={1}
+                max={60}
+                value={customMinutes}
+                onChange={(e) => {
+                  const val = Math.max(1, Math.min(60, Number(e.target.value) || 1));
+                  setCustomMinutes(val);
+                  setTimerRunning(false);
+                  setTimerSeconds(val * 60);
+                }}
+                className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm tabular-nums"
+              />
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};
