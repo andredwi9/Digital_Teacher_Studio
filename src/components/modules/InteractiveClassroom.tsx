@@ -1,13 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  BookOpen,
   Calculator,
   CheckCircle2,
   Clock,
+  Code2,
   Dices,
   Download,
   Eraser,
   FlipHorizontal2,
   HelpCircle,
+  Loader2,
   Maximize2,
   Minimize2,
   PenTool,
@@ -16,35 +20,33 @@ import {
   Pause,
   Plus,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Shapes,
   Shuffle,
+  Sparkles,
   SpellCheck,
   Trash2,
   Undo2,
 } from 'lucide-react';
+import { GEOMETRY_SHAPES } from '../../data/sampleData';
+import type {
+  ClassroomToolId,
+  FlashcardItem,
+  MatchingPairItem,
+  StudioProject,
+} from '../../types/studio';
 import {
-  CLASSROOM_QUIZ_QUESTIONS,
-  GEOMETRY_SHAPES,
-  INITIAL_FLASHCARDS,
-  MATCHING_PAIRS,
-  WORD_BUILDER_ITEMS,
-} from '../../data/sampleData';
-import type { FlashcardItem } from '../../types/studio';
+  computeLearningMediaSignature,
+  deriveClassroomDataFromMedia,
+  hasSubstantiveLk1Content,
+  isClassroomOutOfSync,
+  mergeAiClassroomPayload,
+  type AiClassroomSyncPayload,
+} from '../../utils/classroomSync';
 import { downloadBlob } from '../../utils/download';
 import { generateWordScrambleLetters } from '../../utils/projectUtils';
-
-type ClassroomToolId =
-  | 'whiteboard'
-  | 'fractions'
-  | 'counting'
-  | 'shapes'
-  | 'flashcards'
-  | 'matching'
-  | 'wordbuilder'
-  | 'quiz'
-  | 'randomizer'
-  | 'timer';
+import { extractHtmlMiniAppCode } from '../../utils/prompts';
 
 interface Stroke {
   tool: 'pen' | 'eraser';
@@ -54,6 +56,9 @@ interface Stroke {
 }
 
 interface InteractiveClassroomProps {
+  project?: StudioProject | null;
+  onUpdateProject?: (updater: (prev: StudioProject) => StudioProject) => void;
+  onOpenMediaStudio?: () => void;
   onNotify: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -104,10 +109,78 @@ function playSoftBell() {
   }
 }
 
-export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNotify }) => {
+function shuffleMatchingColumn(items: MatchingPairItem[]): MatchingPairItem[] {
+  if (items.length <= 1) return [...items];
+  const rotated = [...items.slice(2), ...items.slice(0, 2)];
+  return rotated.reverse();
+}
+
+export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({
+  project = null,
+  onUpdateProject,
+  onOpenMediaStudio,
+  onNotify,
+}) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [activeTool, setActiveTool] = useState<ClassroomToolId>('whiteboard');
+  const media = project?.learningMedia ?? null;
+
+  const mediaSignature = useMemo(
+    () => (media ? computeLearningMediaSignature(media) : ''),
+    [media]
+  );
+
+  const localDerivedData = useMemo(
+    () =>
+      media
+        ? deriveClassroomDataFromMedia(media)
+        : deriveClassroomDataFromMedia({
+            title: '',
+            schoolLevel: 'SD',
+            grade: 4,
+            focuses: ['Numerasi'],
+            subjectTopic: '',
+            learningObjective: '',
+            studentDifficulties: '',
+            mediaType: 'Slide Interaktif PID',
+            classroomStrategy: '',
+            offlineAlternative: '',
+            inclusiveAdaptation: '',
+            pelitaLobarLink: '',
+            bsanLink: '',
+            rtcfPrompt: '',
+            aiPastedResult: '',
+            aiReviewedNotes: '',
+            aiResultSavedAt: null,
+            templateName: 'Aktivitas Terbimbing',
+            templateBlocks: [],
+            peerReviewChecklist: [],
+            savedLinks: [],
+          }),
+    [media]
+  );
+
+  const classroomData = useMemo(() => {
+    if (
+      project?.interactiveClassroom &&
+      project.interactiveClassroom.syncedFromSignature === mediaSignature
+    ) {
+      return project.interactiveClassroom;
+    }
+    return localDerivedData;
+  }, [project?.interactiveClassroom, mediaSignature, localDerivedData]);
+
+  const detectedMiniAppHtml = useMemo(
+    () => (media ? extractHtmlMiniAppCode(media.aiPastedResult) : null),
+    [media]
+  );
+
+  const [activeTool, setActiveTool] = useState<ClassroomToolId>(classroomData.recommendedTool);
+  const [showMiniAppStage, setShowMiniAppStage] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isSyncingAi, setIsSyncingAi] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const autoSyncedKeysRef = useRef<Set<string>>(new Set());
+  const lastToolProjectKeyRef = useRef<string>('');
 
   // 1. Digital Whiteboard state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -116,55 +189,63 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
   const [penSize, setPenSize] = useState(5);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [redoStack, setRedoStack] = useState<Stroke[]>([]);
+  const [boardStampedHeader, setBoardStampedHeader] = useState<string | null>(null);
   const activeStrokeRef = useRef<Stroke | null>(null);
   const isDrawingRef = useRef(false);
 
-  // 2. Fraction Simulation state
-  const [numA, setNumA] = useState(1);
-  const [denA, setDenA] = useState(2);
-  const [numB, setNumB] = useState(1);
-  const [denB, setDenB] = useState(4);
+  // 2. Fraction Simulation state (initialized from LK 1 preset)
+  const [numA, setNumA] = useState(classroomData.fractionPreset.numA);
+  const [denA, setDenA] = useState(classroomData.fractionPreset.denA);
+  const [numB, setNumB] = useState(classroomData.fractionPreset.numB);
+  const [denB, setDenB] = useState(classroomData.fractionPreset.denB);
 
-  // 3. Counting Activity state
-  const [countOp, setCountOp] = useState<'+' | '-' | '×'>('+');
-  const [countA, setCountA] = useState(4);
-  const [countB, setCountB] = useState(3);
+  // 3. Counting Activity state (initialized from LK 1 preset)
+  const [countOp, setCountOp] = useState<'+' | '-' | '×'>(classroomData.countingPreset.op);
+  const [countA, setCountA] = useState(classroomData.countingPreset.a);
+  const [countB, setCountB] = useState(classroomData.countingPreset.b);
   const [countInput, setCountInput] = useState('');
   const [countFeedback, setCountFeedback] = useState<'idle' | 'correct' | 'wrong'>('idle');
   const [countScore, setCountScore] = useState(0);
 
   // 4. Geometry 2D Shapes state
-  const [selectedShapeId, setSelectedShapeId] = useState(GEOMETRY_SHAPES[0].id);
+  const [selectedShapeId, setSelectedShapeId] = useState(
+    classroomData.highlightedShapeId ?? GEOMETRY_SHAPES[0].id
+  );
   const [shapeScale, setShapeScale] = useState(100);
 
   // 5. Flashcards state
-  const [cards, setCards] = useState<FlashcardItem[]>(INITIAL_FLASHCARDS);
+  const cards = classroomData.flashcards;
+  const [localExtraCards, setLocalExtraCards] = useState<FlashcardItem[]>([]);
+  const displayedCards = project ? cards : [...cards, ...localExtraCards];
   const [cardIndex, setCardIndex] = useState(0);
   const [cardFlipped, setCardFlipped] = useState(false);
   const [newCardFront, setNewCardFront] = useState('');
   const [newCardBack, setNewCardBack] = useState('');
 
   // 6. Matching Game state
+  const matchingPairs = classroomData.matchingPairs;
   const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
   const [matchedIds, setMatchedIds] = useState<string[]>([]);
   const [matchError, setMatchError] = useState<string | null>(null);
   const [matchAttempts, setMatchAttempts] = useState(0);
-  const [rightOrder, setRightOrder] = useState(() => [
-    MATCHING_PAIRS[2],
-    MATCHING_PAIRS[0],
-    MATCHING_PAIRS[4],
-    MATCHING_PAIRS[1],
-    MATCHING_PAIRS[3],
-  ]);
+  const [rightOrder, setRightOrder] = useState<MatchingPairItem[]>(() =>
+    shuffleMatchingColumn(matchingPairs)
+  );
 
   // 7. Word Builder state
+  const wordBuilderItems = classroomData.wordBuilderItems;
   const [wordIndex, setWordIndex] = useState(0);
   const [pickedTileIndexes, setPickedTileIndexes] = useState<number[]>([]);
-  const currentWordItem = WORD_BUILDER_ITEMS[wordIndex];
-  const scrambledLetters = generateWordScrambleLetters(currentWordItem.word, wordIndex);
+  const safeWordIndex = wordBuilderItems.length > 0 ? wordIndex % wordBuilderItems.length : 0;
+  const currentWordItem = wordBuilderItems[safeWordIndex] ?? {
+    word: 'LITERASI',
+    hint: 'Kemampuan memahami dan mengolah informasi bacaan.',
+  };
+  const scrambledLetters = generateWordScrambleLetters(currentWordItem.word, safeWordIndex);
   const builtWord = pickedTileIndexes.map((idx) => scrambledLetters[idx]).join('');
 
   // 8. Quiz state
+  const quizQuestions = classroomData.quizQuestions;
   const [quizIndex, setQuizIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [quizScore, setQuizScore] = useState(0);
@@ -178,9 +259,147 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
   const [pickedHistory, setPickedHistory] = useState<number[]>([]);
 
   // 10. Classroom Timer state
-  const [timerSeconds, setTimerSeconds] = useState(300);
+  const [timerSeconds, setTimerSeconds] = useState(classroomData.timerDefaultMinutes * 60);
   const [timerRunning, setTimerRunning] = useState(false);
-  const [customMinutes, setCustomMinutes] = useState(5);
+  const [customMinutes, setCustomMinutes] = useState(classroomData.timerDefaultMinutes);
+
+  // Persist instant local sync whenever LK 1 signature changes
+  useEffect(() => {
+    if (!project || !media || !onUpdateProject) return;
+    if (isClassroomOutOfSync(media, project.interactiveClassroom)) {
+      onUpdateProject((prev) => ({
+        ...prev,
+        interactiveClassroom: deriveClassroomDataFromMedia(prev.learningMedia),
+      }));
+    }
+  }, [project, media, mediaSignature, onUpdateProject]);
+
+  // Reset interactive sub-states cleanly when classroomData updates from LK 1
+  const classroomContentKey = `${project?.id ?? 'none'}|${classroomData.syncedFromSignature}|${classroomData.syncSource}|${classroomData.syncedAt ?? ''}`;
+  useEffect(() => {
+    setCardIndex(0);
+    setCardFlipped(false);
+    setSelectedLeft(null);
+    setMatchedIds([]);
+    setMatchError(null);
+    setMatchAttempts(0);
+    setRightOrder(shuffleMatchingColumn(classroomData.matchingPairs));
+    setWordIndex(0);
+    setPickedTileIndexes([]);
+    setQuizIndex(0);
+    setSelectedOption(null);
+    setQuizScore(0);
+    setQuizFinished(false);
+    setNumA(classroomData.fractionPreset.numA);
+    setDenA(classroomData.fractionPreset.denA);
+    setNumB(classroomData.fractionPreset.numB);
+    setDenB(classroomData.fractionPreset.denB);
+    setCountOp(classroomData.countingPreset.op);
+    setCountA(classroomData.countingPreset.a);
+    setCountB(classroomData.countingPreset.b);
+    setCountInput('');
+    setCountFeedback('idle');
+    if (classroomData.highlightedShapeId) {
+      setSelectedShapeId(classroomData.highlightedShapeId);
+    }
+    if (!timerRunning) {
+      setCustomMinutes(classroomData.timerDefaultMinutes);
+      setTimerSeconds(classroomData.timerDefaultMinutes * 60);
+    }
+    const projectSigKey = `${project?.id ?? 'none'}|${classroomData.syncedFromSignature}`;
+    if (lastToolProjectKeyRef.current !== projectSigKey) {
+      lastToolProjectKeyRef.current = projectSigKey;
+      setActiveTool(classroomData.recommendedTool);
+    }
+  }, [classroomContentKey]);
+
+  // Server-side AI Classroom Sync from LK 1
+  const runAiClassroomSync = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!project || !media || !onUpdateProject) return;
+      if (!hasSubstantiveLk1Content(media)) {
+        if (!options?.silent) {
+          onNotify(
+            'Isi Judul Media, Topik, atau Tujuan Pembelajaran di Learning Media Studio terlebih dahulu.',
+            'warning'
+          );
+        }
+        return;
+      }
+
+      setIsSyncingAi(true);
+      setSyncError(null);
+
+      try {
+        const response = await fetch('/api/classroom-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: media.title,
+            schoolLevel: media.schoolLevel,
+            grade: media.grade,
+            focuses: media.focuses,
+            subjectTopic: media.subjectTopic,
+            learningObjective: media.learningObjective,
+            studentDifficulties: media.studentDifficulties,
+            mediaType: media.mediaType,
+            classroomStrategy: media.classroomStrategy,
+            offlineAlternative: media.offlineAlternative,
+            inclusiveAdaptation: media.inclusiveAdaptation,
+            pelitaLobarLink: media.pelitaLobarLink,
+            bsanLink: media.bsanLink,
+            templateBlocks: media.templateBlocks,
+          }),
+        });
+
+        const data = (await response.json()) as AiClassroomSyncPayload & { error?: string };
+        if (!response.ok) {
+          throw new Error(
+            data.error ||
+              'Gagal memperbarui aktivitas dari AI. Aktivitas lokal dari isian LK 1 tetap aktif digunakan.'
+          );
+        }
+
+        const merged = mergeAiClassroomPayload(media, data);
+        onUpdateProject((prev) => ({
+          ...prev,
+          interactiveClassroom: merged,
+        }));
+        if (!options?.silent) {
+          onNotify(
+            'Seluruh aktivitas Interactive Classroom berhasil diperbarui sesuai isian Learning Media Studio (LK 1).',
+            'success'
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Gagal terhubung ke layanan AI. Aktivitas lokal dari LK 1 tetap aktif digunakan.';
+        if (!options?.silent) {
+          setSyncError(msg);
+          onNotify(msg, 'warning');
+        }
+      } finally {
+        setIsSyncingAi(false);
+      }
+    },
+    [media, onNotify, onUpdateProject, project]
+  );
+
+  // Auto-enrich Interactive Classroom with AI once per LK 1 signature when opening PID
+  useEffect(() => {
+    if (!project || !media || !onUpdateProject) return;
+    if (!hasSubstantiveLk1Content(media)) return;
+    if (classroomData.syncSource === 'lk1-ai') return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const autoKey = `${project.id}|${mediaSignature}`;
+    if (autoSyncedKeysRef.current.has(autoKey)) return;
+    autoSyncedKeysRef.current.add(autoKey);
+
+    void runAiClassroomSync({ silent: true });
+  }, [project, media, mediaSignature, classroomData.syncSource, onUpdateProject, runAiClassroomSync]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -204,7 +423,11 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
   };
 
   // Whiteboard redraw helper
-  const redrawCanvas = (allStrokes: Stroke[], current?: Stroke | null) => {
+  const redrawCanvas = (
+    allStrokes: Stroke[],
+    current?: Stroke | null,
+    headerOverride?: string | null
+  ) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -219,6 +442,23 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
       for (let y = 28; y < canvas.height; y += 36) {
         ctx.fillRect(x, y, 2, 2);
       }
+    }
+
+    // Optional stamped LK 1 header bar on top of whiteboard
+    const activeHeader = headerOverride !== undefined ? headerOverride : boardStampedHeader;
+    if (activeHeader) {
+      ctx.save();
+      ctx.fillStyle = '#EFF6FF';
+      ctx.fillRect(20, 16, canvas.width - 40, 56);
+      ctx.strokeStyle = '#BFDBFE';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(20, 16, canvas.width - 40, 56);
+      ctx.fillStyle = '#102C58';
+      ctx.font = 'bold 18px "Plus Jakarta Sans", sans-serif';
+      const displayHeader =
+        activeHeader.length > 96 ? `${activeHeader.slice(0, 95)}…` : activeHeader;
+      ctx.fillText(displayHeader, 36, 50);
+      ctx.restore();
     }
 
     const list = current ? [...allStrokes, current] : allStrokes;
@@ -244,10 +484,10 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
   };
 
   useEffect(() => {
-    if (activeTool === 'whiteboard') {
+    if (activeTool === 'whiteboard' && !showMiniAppStage) {
       redrawCanvas(strokes);
     }
-  }, [activeTool, strokes]);
+  }, [activeTool, strokes, boardStampedHeader, showMiniAppStage]);
 
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current!;
@@ -306,6 +546,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
   const handleClearCanvas = () => {
     setStrokes([]);
     setRedoStack([]);
+    setBoardStampedHeader(null);
   };
 
   const handleSaveWhiteboardPng = () => {
@@ -403,7 +644,17 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
   const selectedShape =
     GEOMETRY_SHAPES.find((s) => s.id === selectedShapeId) ?? GEOMETRY_SHAPES[0];
 
-  const currentQuestion = CLASSROOM_QUIZ_QUESTIONS[quizIndex];
+  const safeQuizIndex = quizQuestions.length > 0 ? quizIndex % quizQuestions.length : 0;
+  const currentQuestion = quizQuestions[safeQuizIndex] ?? {
+    id: 'fallback-q',
+    question: 'Belum ada pertanyaan kuis.',
+    options: ['Pilihan A', 'Pilihan B'],
+    correctIndex: 0,
+    explanation: 'Isi Learning Media Studio untuk menyusun soal kuis otomatis.',
+  };
+
+  const safeCardIndex = displayedCards.length > 0 ? cardIndex % displayedCards.length : 0;
+  const activeCard = displayedCards[safeCardIndex];
 
   // Pie slice SVG helper for fractions
   const renderFractionPie = (num: number, den: number, fill: string) => {
@@ -463,11 +714,11 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold text-[#2563EB]">
-            Modul 02 · Papan Interaktif Digital (PID)
+            Modul 02 · Papan Interaktif Digital (PID) · Tersinkronisasi dari LK 1
           </p>
           <h1 className="mt-1 text-2xl font-bold text-[#102C58]">Interactive Classroom</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Alat bantu mengajar interaktif siap sentuh (touchscreen & mouse) untuk layar PID, proyektor, atau tablet kelas.
+            Seluruh aktivitas PID otomatis menyesuaikan isian terbaru dari <strong>Learning Media Studio (LK 1)</strong> proyek aktif Anda.
           </p>
         </div>
 
@@ -490,38 +741,201 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
         </button>
       </div>
 
-      {/* Tool Selector Strip */}
-      <div
-        role="tablist"
-        aria-label="Alat Interactive Classroom"
-        className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white p-2 sm:grid-cols-5"
+      {/* Live LK 1 Sync Banner */}
+      <section
+        data-testid="lk1-sync-banner"
+        className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 sm:p-5 space-y-3"
       >
-        {TOOL_TABS.map((tool) => {
-          const Icon = tool.icon;
-          const active = activeTool === tool.id;
-          return (
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <span className="inline-flex items-center gap-1.5 text-[#102C58]">
+                <BookOpen className="h-4 w-4 text-[#2563EB]" />
+                Sumber Materi: Learning Media Studio (LK 1)
+              </span>
+              <span className="text-slate-400">·</span>
+              {isSyncingAi ? (
+                <span className="inline-flex items-center gap-1.5 text-[#2563EB]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Menyelaraskan aktivitas dengan AI dari LK 1…
+                </span>
+              ) : classroomData.syncSource === 'lk1-ai' ? (
+                <span className="inline-flex items-center gap-1 text-[#16A34A]">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Tersinkronisasi otomatis (AI + LK 1)
+                </span>
+              ) : classroomData.syncSource === 'lk1-local' ? (
+                <span className="inline-flex items-center gap-1 text-[#16A34A]">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Tersinkronisasi langsung dari LK 1
+                </span>
+              ) : (
+                <span className="text-slate-600">Mode Bawaan (LK 1 belum diisi)</span>
+              )}
+            </div>
+
+            <h2 className="text-base font-bold text-[#102C58]">
+              {media?.title?.trim() || media?.subjectTopic?.trim() || 'Belum ada judul media di LK 1'}
+            </h2>
+            <p className="text-xs text-slate-700">
+              <strong>{classroomData.lessonSummary}</strong>
+              {media?.learningObjective?.trim() ? ` — ${media.learningObjective.trim()}` : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {project && media && hasSubstantiveLk1Content(media) && (
+              <button
+                type="button"
+                disabled={isSyncingAi}
+                onClick={() => void runAiClassroomSync({ silent: false })}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-60 whitespace-nowrap"
+              >
+                {isSyncingAi ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Perbarui Aktivitas dari LK 1 (AI)
+              </button>
+            )}
+            {onOpenMediaStudio && (
+              <button
+                type="button"
+                onClick={onOpenMediaStudio}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#102C58] hover:bg-slate-50 whitespace-nowrap"
+              >
+                Ubah Isian LK 1
+              </button>
+            )}
+          </div>
+        </div>
+
+        {syncError && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <span>{syncError}</span>
+          </div>
+        )}
+
+        {detectedMiniAppHtml && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-blue-200/80 pt-3">
+            <div className="flex items-center gap-2 text-xs text-[#102C58]">
+              <Code2 className="h-4 w-4 text-[#2563EB]" />
+              <span>
+                <strong>Mini App HTML dari LK 1</strong> tersedia untuk ditampilkan langsung di layar PID ini.
+              </span>
+            </div>
             <button
-              key={tool.id}
               type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setActiveTool(tool.id)}
-              className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap ${
-                active
-                  ? 'bg-[#2563EB] text-white'
-                  : 'text-slate-700 hover:bg-slate-100'
+              onClick={() => setShowMiniAppStage((v) => !v)}
+              className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                showMiniAppStage
+                  ? 'border border-slate-300 bg-white text-[#102C58] hover:bg-slate-50'
+                  : 'bg-[#102C58] text-white hover:bg-[#0C2245]'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span className="truncate">{tool.label}</span>
+              {showMiniAppStage ? 'Kembali ke 10 Alat PID' : 'Jalankan Mini App LK 1 di PID'}
             </button>
-          );
-        })}
-      </div>
+          </div>
+        )}
+      </section>
 
-      {/* 1. DIGITAL WHITEBOARD */}
-      {activeTool === 'whiteboard' && (
-        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+      {/* Optional Mini App Stage from Learning Media Studio */}
+      {showMiniAppStage && detectedMiniAppHtml ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-[#102C58]">
+                Mini App Interaktif Hasil Learning Media Studio
+              </h2>
+              <p className="text-xs text-slate-600">
+                Dijalankan terisolasi langsung di Papan Interaktif Digital (PID) berdasarkan kode HTML pada LK 1.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMiniAppStage(false)}
+              className="min-h-9 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Tutup Mini App
+            </button>
+          </div>
+          <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
+            <iframe
+              title="Mini App LK 1 di Interactive Classroom"
+              sandbox="allow-scripts"
+              srcDoc={detectedMiniAppHtml}
+              className={`w-full border-0 ${isFullscreen ? 'h-[74vh]' : 'h-[560px]'}`}
+            />
+          </div>
+        </section>
+      ) : (
+        <>
+          {/* Tool Selector Strip */}
+          <div
+            role="tablist"
+            aria-label="Alat Interactive Classroom"
+            className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white p-2 sm:grid-cols-5"
+          >
+            {TOOL_TABS.map((tool) => {
+              const Icon = tool.icon;
+              const active = activeTool === tool.id;
+              const isRecommended = classroomData.recommendedTool === tool.id && classroomData.syncSource !== 'default';
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTool(tool.id)}
+                  className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap ${
+                    active
+                      ? 'bg-[#2563EB] text-white'
+                      : isRecommended
+                      ? 'bg-blue-50 text-[#102C58] ring-1 ring-blue-200 hover:bg-blue-100/70'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{tool.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 1. DIGITAL WHITEBOARD */}
+          {activeTool === 'whiteboard' && (
+            <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+              {media && hasSubstantiveLk1Content(media) && (
+                <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/80 p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="text-xs text-slate-700 space-y-0.5">
+                    <p className="font-bold text-[#102C58]">
+                      Pemantik Papan (dari LK 1): {classroomData.whiteboardPrompt}
+                    </p>
+                    {media.classroomStrategy.trim() && (
+                      <p className="text-slate-600 line-clamp-2">
+                        Alur Kelas: {media.classroomStrategy.trim()}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prefix = (media.title || media.subjectTopic).trim();
+                      const stamp =
+                        prefix && !classroomData.whiteboardPrompt.toLowerCase().includes(prefix.toLowerCase())
+                          ? `${prefix} — ${classroomData.whiteboardPrompt}`
+                          : classroomData.whiteboardPrompt;
+                      setBoardStampedHeader(stamp);
+                      onNotify('Pemantik LK 1 ditampilkan di bagian atas papan tulis.', 'info');
+                    }}
+                    className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#102C58] hover:bg-slate-100 whitespace-nowrap shrink-0"
+                  >
+                    Tulis Pemantik di Papan
+                  </button>
+                </div>
+              )}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -653,7 +1067,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
               Simulasi Perbandingan Pecahan Interaktif
             </h2>
             <p className="text-sm text-slate-600">
-              Geser pembilang dan penyebut untuk membantu murid melihat langsung ukuran bagian utuh dari dua pecahan.
+              {classroomData.fractionPreset.storyContext}
             </p>
           </div>
 
@@ -809,7 +1223,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
             <div>
               <h2 className="text-lg font-bold text-[#102C58]">Aktivitas Berhitung Visual</h2>
               <p className="text-sm text-slate-600">
-                Latihan penjumlahan, pengurangan, dan perkalian menggunakan balok hitung konkret.
+                {classroomData.countingPreset.storyContext}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1015,11 +1429,11 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
             <div>
               <h2 className="text-lg font-bold text-[#102C58]">Kartu Belajar (Flashcard)</h2>
               <p className="text-sm text-slate-600">
-                Ketuk kartu untuk membalik pertanyaan dan penjelasan. Guru juga dapat menambahkan kartu baru.
+                Kartu otomatis disusun dari isian Learning Media Studio (LK 1). Ketuk kartu untuk membalik atau tambahkan kartu baru.
               </p>
             </div>
             <span className="text-xs font-semibold text-slate-500 tabular-nums">
-              Kartu {cardIndex + 1} dari {cards.length} · {cards[cardIndex]?.category}
+              Kartu {safeCardIndex + 1} dari {displayedCards.length} · {activeCard?.category}
             </span>
           </div>
 
@@ -1036,7 +1450,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
               {cardFlipped ? 'Sisi Jawaban · Ketuk untuk kembali' : 'Sisi Konsep · Ketuk untuk balik'}
             </span>
             <p className="mt-3 max-w-xl text-xl font-bold leading-snug sm:text-2xl">
-              {cardFlipped ? cards[cardIndex]?.back : cards[cardIndex]?.front}
+              {cardFlipped ? activeCard?.back : activeCard?.front}
             </p>
           </button>
 
@@ -1045,7 +1459,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
               <button
                 type="button"
                 onClick={() => {
-                  setCardIndex((i) => (i - 1 + cards.length) % cards.length);
+                  setCardIndex((i) => (i - 1 + displayedCards.length) % displayedCards.length);
                   setCardFlipped(false);
                 }}
                 className="min-h-10 rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1055,7 +1469,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
               <button
                 type="button"
                 onClick={() => {
-                  setCardIndex((i) => (i + 1) % cards.length);
+                  setCardIndex((i) => (i + 1) % displayedCards.length);
                   setCardFlipped(false);
                 }}
                 className="min-h-10 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
@@ -1066,7 +1480,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
             <button
               type="button"
               onClick={() => {
-                setCardIndex(Math.floor(Math.random() * cards.length));
+                setCardIndex(Math.floor(Math.random() * displayedCards.length));
                 setCardFlipped(false);
               }}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1086,12 +1500,24 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
                 back: newCardBack.trim(),
                 category: 'Buatan Guru',
               };
-              setCards((prev) => [...prev, next]);
-              setCardIndex(cards.length);
+              if (project && onUpdateProject) {
+                const updatedCards = [...classroomData.flashcards, next];
+                onUpdateProject((prev) => ({
+                  ...prev,
+                  interactiveClassroom: {
+                    ...classroomData,
+                    flashcards: updatedCards,
+                  },
+                }));
+                setCardIndex(updatedCards.length - 1);
+              } else {
+                setLocalExtraCards((prev) => [...prev, next]);
+                setCardIndex(displayedCards.length);
+              }
               setCardFlipped(false);
               setNewCardFront('');
               setNewCardBack('');
-              onNotify('Flashcard baru ditambahkan ke sesi kelas.', 'success');
+              onNotify('Flashcard baru ditambahkan dan disimpan ke proyek.', 'success');
             }}
             className="grid gap-2.5 border-t border-slate-100 pt-4 sm:grid-cols-12"
           >
@@ -1132,7 +1558,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
             </div>
             <div className="flex items-center gap-3">
               <span className="text-xs font-semibold text-slate-600 tabular-nums">
-                Cocok: {matchedIds.length}/{MATCHING_PAIRS.length} · Percobaan: {matchAttempts}
+                Cocok: {matchedIds.length}/{matchingPairs.length} · Percobaan: {matchAttempts}
               </span>
               <button
                 type="button"
@@ -1154,16 +1580,16 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
           {matchError && (
             <p className="text-sm font-medium text-amber-700">{matchError}</p>
           )}
-          {matchedIds.length === MATCHING_PAIRS.length && (
+          {matchedIds.length === matchingPairs.length && matchingPairs.length > 0 && (
             <p className="text-sm font-bold text-[#16A34A]">
-              Luar biasa! Seluruh {MATCHING_PAIRS.length} pasangan berhasil dicocokkan dengan tepat.
+              Luar biasa! Seluruh {matchingPairs.length} pasangan berhasil dicocokkan dengan tepat.
             </p>
           )}
 
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2.5">
               <p className="text-xs font-semibold text-slate-500">Kolom Konsep</p>
-              {MATCHING_PAIRS.map((item) => {
+              {matchingPairs.map((item) => {
                 const isMatched = matchedIds.includes(item.id);
                 const isSelected = selectedLeft === item.id;
                 return (
@@ -1237,7 +1663,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
               </p>
             </div>
             <span className="text-xs font-semibold text-slate-500 tabular-nums">
-              Kata {wordIndex + 1} dari {WORD_BUILDER_ITEMS.length}
+              Kata {safeWordIndex + 1} dari {wordBuilderItems.length}
             </span>
           </div>
 
@@ -1264,7 +1690,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
                 const used = pickedTileIndexes.includes(idx);
                 return (
                   <button
-                    key={`${wordIndex}-${idx}`}
+                    key={`${safeWordIndex}-${idx}`}
                     type="button"
                     disabled={used}
                     onClick={() => setPickedTileIndexes((prev) => [...prev, idx])}
@@ -1311,7 +1737,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
               <button
                 type="button"
                 onClick={() => {
-                  setWordIndex((i) => (i + 1) % WORD_BUILDER_ITEMS.length);
+                  setWordIndex((i) => (i + 1) % wordBuilderItems.length);
                   setPickedTileIndexes([]);
                 }}
                 className="min-h-10 rounded-lg bg-[#102C58] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2245]"
@@ -1334,7 +1760,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
               </p>
             </div>
             <span className="text-xs font-bold text-[#102C58] tabular-nums">
-              Skor: {quizScore}/{CLASSROOM_QUIZ_QUESTIONS.length}
+              Skor: {quizScore}/{quizQuestions.length}
             </span>
           </div>
 
@@ -1342,7 +1768,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center space-y-4">
               <p className="text-xs font-semibold text-[#16A34A]">Sesi Kuis Selesai</p>
               <p className="text-3xl font-extrabold text-[#102C58] tabular-nums">
-                {quizScore} / {CLASSROOM_QUIZ_QUESTIONS.length} Jawaban Benar
+                {quizScore} / {quizQuestions.length} Jawaban Benar
               </p>
               <p className="mx-auto max-w-md text-sm text-slate-600">
                 Apresiasi seluruh murid yang sudah berani mencoba dan berdiskusi. Diskusikan kembali soal yang masih menantang.
@@ -1363,7 +1789,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
           ) : (
             <div className="space-y-4">
               <p className="text-xs font-semibold text-slate-500 tabular-nums">
-                Pertanyaan {quizIndex + 1} dari {CLASSROOM_QUIZ_QUESTIONS.length}
+                Pertanyaan {safeQuizIndex + 1} dari {quizQuestions.length}
               </p>
               <h3 className="text-lg font-bold leading-snug text-[#102C58]">
                 {currentQuestion.question}
@@ -1416,7 +1842,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
                   <button
                     type="button"
                     onClick={() => {
-                      if (quizIndex + 1 < CLASSROOM_QUIZ_QUESTIONS.length) {
+                      if (safeQuizIndex + 1 < quizQuestions.length) {
                         setQuizIndex((i) => i + 1);
                         setSelectedOption(null);
                       } else {
@@ -1425,7 +1851,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
                     }}
                     className="min-h-10 rounded-lg bg-[#102C58] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2245]"
                   >
-                    {quizIndex + 1 < CLASSROOM_QUIZ_QUESTIONS.length
+                    {safeQuizIndex + 1 < quizQuestions.length
                       ? 'Soal Berikutnya'
                       : 'Lihat Hasil Akhir'}
                   </button>
@@ -1607,6 +2033,8 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({ onNo
             </div>
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

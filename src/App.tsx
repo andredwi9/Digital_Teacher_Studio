@@ -81,7 +81,14 @@ export default function App() {
     }
 
     if (store.activeModule === 'classroom') {
-      return <InteractiveClassroom onNotify={notify} />;
+      return (
+        <InteractiveClassroom
+          project={store.activeProject}
+          onUpdateProject={store.updateActiveProject}
+          onOpenMediaStudio={() => store.navigateModule('media')}
+          onNotify={notify}
+        />
+      );
     }
 
     if (!store.activeProject) {
@@ -119,6 +126,7 @@ export default function App() {
         <LearningMediaStudio
           project={store.activeProject}
           onUpdateProject={store.updateActiveProject}
+          onOpenClassroom={() => store.navigateModule('classroom')}
           onNotify={notify}
         />
       );

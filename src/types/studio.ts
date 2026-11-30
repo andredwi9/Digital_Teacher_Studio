@@ -171,6 +171,7 @@ export interface StudioProject {
   updatedAt: string;
   lastVisitedModule: StudioModuleId;
   learningMedia: LearningMediaData;
+  interactiveClassroom?: InteractiveClassroomData;
   article: ArticleData;
   carousel: CarouselData;
   publishing: PublishingData;
@@ -184,11 +185,34 @@ export interface BackupPayload {
   projects: StudioProject[];
 }
 
+export type ClassroomToolId =
+  | 'whiteboard'
+  | 'fractions'
+  | 'counting'
+  | 'shapes'
+  | 'flashcards'
+  | 'matching'
+  | 'wordbuilder'
+  | 'quiz'
+  | 'randomizer'
+  | 'timer';
+
 export interface FlashcardItem {
   id: string;
   front: string;
   back: string;
   category: string;
+}
+
+export interface MatchingPairItem {
+  id: string;
+  left: string;
+  right: string;
+}
+
+export interface WordBuilderItem {
+  word: string;
+  hint: string;
 }
 
 export interface QuizQuestion {
@@ -197,4 +221,32 @@ export interface QuizQuestion {
   options: string[];
   correctIndex: number;
   explanation: string;
+}
+
+export interface InteractiveClassroomData {
+  syncedFromSignature: string;
+  syncedAt: string | null;
+  syncSource: 'default' | 'lk1-local' | 'lk1-ai';
+  recommendedTool: ClassroomToolId;
+  lessonSummary: string;
+  whiteboardPrompt: string;
+  flashcards: FlashcardItem[];
+  matchingPairs: MatchingPairItem[];
+  wordBuilderItems: WordBuilderItem[];
+  quizQuestions: QuizQuestion[];
+  countingPreset: {
+    op: '+' | '-' | '×';
+    a: number;
+    b: number;
+    storyContext: string;
+  };
+  fractionPreset: {
+    numA: number;
+    denA: number;
+    numB: number;
+    denB: number;
+    storyContext: string;
+  };
+  highlightedShapeId: string | null;
+  timerDefaultMinutes: number;
 }

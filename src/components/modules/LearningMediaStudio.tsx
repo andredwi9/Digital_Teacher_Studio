@@ -10,6 +10,7 @@ import {
   Link2,
   Loader2,
   Plus,
+  Presentation,
   RefreshCw,
   Trash2,
   Wand2,
@@ -33,9 +34,12 @@ import {
 import { AIWorkflowPanel } from '../shared/AIWorkflowPanel';
 import { ChildProtectionPanel } from '../shared/ChildProtectionPanel';
 
+import { deriveClassroomDataFromMedia } from '../../utils/classroomSync';
+
 interface LearningMediaStudioProps {
   project: StudioProject;
   onUpdateProject: (updater: (prev: StudioProject) => StudioProject) => void;
+  onOpenClassroom?: () => void;
   onNotify: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -62,6 +66,7 @@ interface Lk1AutofillResponse {
 export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
   project,
   onUpdateProject,
+  onOpenClassroom,
   onNotify,
 }) => {
   const media = project.learningMedia;
@@ -285,6 +290,19 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
       'text/html;charset=utf-8'
     );
     onNotify('Mini App HTML luring berhasil diunduh dan siap dibuka langsung di browser/PID.', 'success');
+  };
+
+  const handleSyncAndOpenClassroom = () => {
+    const derived = deriveClassroomDataFromMedia(media);
+    onUpdateProject((prev) => ({
+      ...prev,
+      interactiveClassroom: derived,
+    }));
+    onNotify(
+      'Interactive Classroom (PID) telah diperbarui otomatis dari isian LK 1 Anda.',
+      'success'
+    );
+    onOpenClassroom?.();
   };
 
   const handleAddTemplateBlock = () => {
@@ -820,18 +838,30 @@ ${media.templateBlocks
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
             <p className="text-xs text-slate-500">
-              Seluruh isian LK 1 di atas otomatis masuk ke dalam Prompt R-T-C-F Mini App.
+              Seluruh isian LK 1 di atas otomatis menyinkronkan <strong>Interactive Classroom (PID)</strong> dan Prompt R-T-C-F Mini App.
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                handleGeneratePrompt('mini-app-canvas');
-                setActiveTab('ai');
-              }}
-              className="min-h-10 rounded-lg bg-[#2563EB] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
-            >
-              Lanjut ke Prompt Mini App (Gemini Canvas / ChatGPT)
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenClassroom && (
+                <button
+                  type="button"
+                  onClick={handleSyncAndOpenClassroom}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#102C58] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0C2245]"
+                >
+                  <Presentation className="h-4 w-4" />
+                  Buka Interactive Classroom (PID)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  handleGeneratePrompt('mini-app-canvas');
+                  setActiveTab('ai');
+                }}
+                className="min-h-10 rounded-lg bg-[#2563EB] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+              >
+                Lanjut ke Prompt Mini App
+              </button>
+            </div>
           </div>
         </section>
       )}
@@ -989,6 +1019,16 @@ ${media.templateBlocks
                     <Eye className="h-4 w-4" />
                     {showMiniAppPreview ? 'Sembunyikan Pratinjau' : 'Jalankan Pratinjau Mini App'}
                   </button>
+                  {onOpenClassroom && (
+                    <button
+                      type="button"
+                      onClick={handleSyncAndOpenClassroom}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+                    >
+                      <Presentation className="h-4 w-4" />
+                      Jalankan di Interactive Classroom
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleDownloadMiniAppHtml}
