@@ -1,12 +1,18 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  CheckCircle2,
   CheckSquare,
+  Code2,
   Download,
   ExternalLink,
   Eye,
   Link2,
+  Loader2,
   Plus,
+  RefreshCw,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import type {
   GradeLevel,
@@ -19,7 +25,11 @@ import type {
 } from '../../types/studio';
 import { downloadTextFile, sanitizeFilename } from '../../utils/download';
 import { validateExternalUrl } from '../../utils/projectUtils';
-import { buildRtcfMediaPrompt } from '../../utils/prompts';
+import {
+  buildRtcfMediaPrompt,
+  extractHtmlMiniAppCode,
+  type MediaPromptMode,
+} from '../../utils/prompts';
 import { AIWorkflowPanel } from '../shared/AIWorkflowPanel';
 import { ChildProtectionPanel } from '../shared/ChildProtectionPanel';
 
@@ -40,6 +50,15 @@ const MEDIA_TYPES: MediaType[] = [
   'Cerita Bergambar Kontekstual',
 ];
 
+interface Lk1AutofillResponse {
+  classroomStrategy?: string;
+  offlineAlternative?: string;
+  inclusiveAdaptation?: string;
+  pelitaLobarLink?: string;
+  bsanLink?: string;
+  error?: string;
+}
+
 export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
   project,
   onUpdateProject,
@@ -49,6 +68,19 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
   const [activeTab, setActiveTab] = useState<'lk1' | 'ai' | 'template' | 'review'>('lk1');
   const [previewTemplate, setPreviewTemplate] = useState(false);
 
+  // AI Autofill state for the 5 LK 1 pedagogical fields
+  const [autoFillEnabled, setAutoFillEnabled] = useState(true);
+  const [isAutoFilling, setIsAutoFilling] = useState(false);
+  const [autoFillError, setAutoFillError] = useState<string | null>(null);
+  const [autoFillInfo, setAutoFillInfo] = useState<string | null>(null);
+  const lastAutoKeyRef = useRef<string>('');
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
+
+  // Mini App Prompt mode & sandbox preview state
+  const [promptMode, setPromptMode] = useState<MediaPromptMode>('mini-app-canvas');
+  const [showMiniAppPreview, setShowMiniAppPreview] = useState(false);
+
   // Add link state
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
@@ -56,15 +88,18 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
   const [newLinkNotes, setNewLinkNotes] = useState('');
   const [newCriterion, setNewCriterion] = useState('');
 
-  const updateMedia = (patch: Partial<LearningMediaData>) => {
-    onUpdateProject((prev) => ({
-      ...prev,
-      learningMedia: {
-        ...prev.learningMedia,
-        ...patch,
-      },
-    }));
-  };
+  const updateMedia = useCallback(
+    (patch: Partial<LearningMediaData>) => {
+      onUpdateProject((prev) => ({
+        ...prev,
+        learningMedia: {
+          ...prev.learningMedia,
+          ...patch,
+        },
+      }));
+    },
+    [onUpdateProject]
+  );
 
   const toggleFocus = (focus: LearningFocus) => {
     const exists = media.focuses.includes(focus);
@@ -74,10 +109,182 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
     updateMedia({ focuses: next.length > 0 ? next : [focus] });
   };
 
-  const handleGeneratePrompt = () => {
-    const prompt = buildRtcfMediaPrompt(media);
+  const runLk1AiAutofill = useCallback(
+    async (options?: { overwriteExisting?: boolean; silent?: boolean }) => {
+      const current = mediaRef.current;
+      const hasCoreInput =
+        current.title.trim().length >= 3 ||
+        current.subjectTopic.trim().length >= 3 ||
+        current.learningObjective.trim().length >= 5;
+
+      if (!hasCoreInput) {
+        if (!options?.silent) {
+          onNotify(
+            'Isi minimal Judul Media, Topik Materi, atau Tujuan Pembelajaran terlebih dahulu.',
+            'warning'
+          );
+        }
+        return;
+      }
+
+      setIsAutoFilling(true);
+      setAutoFillError(null);
+
+      try {
+        const response = await fetch('/api/lk1-autofill', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: current.title,
+            schoolLevel: current.schoolLevel,
+            grade: current.grade,
+            focuses: current.focuses,
+            subjectTopic: current.subjectTopic,
+            learningObjective: current.learningObjective,
+            studentDifficulties: current.studentDifficulties,
+            mediaType: current.mediaType,
+          }),
+        });
+
+        const data = (await response.json()) as Lk1AutofillResponse;
+        if (!response.ok) {
+          throw new Error(
+            data.error ||
+              'Gagal menghubungi layanan AI. Pastikan koneksi aktif atau isi kelima kolom secara manual.'
+          );
+        }
+
+        const overwrite = options?.overwriteExisting ?? true;
+        const latest = mediaRef.current;
+        const patch: Partial<LearningMediaData> = {};
+
+        if (data.classroomStrategy && (overwrite || !latest.classroomStrategy.trim())) {
+          patch.classroomStrategy = data.classroomStrategy;
+        }
+        if (data.offlineAlternative && (overwrite || !latest.offlineAlternative.trim())) {
+          patch.offlineAlternative = data.offlineAlternative;
+        }
+        if (data.inclusiveAdaptation && (overwrite || !latest.inclusiveAdaptation.trim())) {
+          patch.inclusiveAdaptation = data.inclusiveAdaptation;
+        }
+        if (data.pelitaLobarLink && (overwrite || !latest.pelitaLobarLink.trim())) {
+          patch.pelitaLobarLink = data.pelitaLobarLink;
+        }
+        if (data.bsanLink && (overwrite || !latest.bsanLink.trim())) {
+          patch.bsanLink = data.bsanLink;
+        }
+
+        const mergedMedia = { ...latest, ...patch };
+        patch.rtcfPrompt = buildRtcfMediaPrompt(mergedMedia, promptMode);
+        updateMedia(patch);
+
+        setAutoFillInfo(
+          'Kelima kolom berhasil diisi otomatis dengan bantuan AI. Bapak/Ibu tetap dapat menyunting setiap kolom sesuai kondisi kelas.'
+        );
+        if (!options?.silent) {
+          onNotify(
+            'Strategi kelas, alternatif luring, inklusif, PELITA LOBAR, dan BSAN terisi otomatis dengan AI.',
+            'success'
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Tidak dapat terhubung ke layanan AI. Silakan isi kelima kolom secara manual.';
+        setAutoFillError(msg);
+        if (!options?.silent) {
+          onNotify(msg, 'warning');
+        }
+      } finally {
+        setIsAutoFilling(false);
+      }
+    },
+    [onNotify, promptMode, updateMedia]
+  );
+
+  // Automatic AI autofill when teacher fills core Bagian A fields and Bagian B is still empty
+  useEffect(() => {
+    if (!autoFillEnabled || isAutoFilling) return;
+
+    const allFiveEmpty =
+      !media.classroomStrategy.trim() &&
+      !media.offlineAlternative.trim() &&
+      !media.inclusiveAdaptation.trim() &&
+      !media.pelitaLobarLink.trim() &&
+      !media.bsanLink.trim();
+
+    if (!allFiveEmpty) return;
+
+    const readyForAuto =
+      (media.title.trim().length >= 5 || media.subjectTopic.trim().length >= 5) &&
+      media.learningObjective.trim().length >= 12;
+
+    if (!readyForAuto) return;
+
+    const signature = [
+      project.id,
+      media.title.trim(),
+      media.subjectTopic.trim(),
+      media.learningObjective.trim(),
+      media.studentDifficulties.trim(),
+      media.schoolLevel,
+      media.grade,
+      media.mediaType,
+    ].join('|');
+
+    if (lastAutoKeyRef.current === signature) return;
+
+    const timer = window.setTimeout(() => {
+      lastAutoKeyRef.current = signature;
+      void runLk1AiAutofill({ overwriteExisting: false, silent: false });
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    autoFillEnabled,
+    isAutoFilling,
+    media.bsanLink,
+    media.classroomStrategy,
+    media.grade,
+    media.inclusiveAdaptation,
+    media.learningObjective,
+    media.mediaType,
+    media.offlineAlternative,
+    media.pelitaLobarLink,
+    media.schoolLevel,
+    media.studentDifficulties,
+    media.subjectTopic,
+    media.title,
+    project.id,
+    runLk1AiAutofill,
+  ]);
+
+  const handleGeneratePrompt = (modeOverride?: MediaPromptMode) => {
+    const chosenMode = modeOverride ?? promptMode;
+    const prompt = buildRtcfMediaPrompt(media, chosenMode);
     updateMedia({ rtcfPrompt: prompt });
-    onNotify('Prompt R-T-C-F berhasil disusun dari isian LK 1.', 'success');
+    onNotify(
+      chosenMode === 'mini-app-canvas'
+        ? 'Prompt R-T-C-F Mini App (siap Gemini Canvas / ChatGPT) berhasil disusun.'
+        : 'Prompt R-T-C-F draf konten media berhasil disusun.',
+      'success'
+    );
+  };
+
+  const detectedMiniAppHtml = useMemo(
+    () => extractHtmlMiniAppCode(media.aiPastedResult),
+    [media.aiPastedResult]
+  );
+
+  const handleDownloadMiniAppHtml = () => {
+    if (!detectedMiniAppHtml) return;
+    downloadTextFile(
+      detectedMiniAppHtml,
+      `${sanitizeFilename(media.title || project.name, 'mini-app-belajar')}.html`,
+      'text/html;charset=utf-8'
+    );
+    onNotify('Mini App HTML luring berhasil diunduh dan siap dibuka langsung di browser/PID.', 'success');
   };
 
   const handleAddTemplateBlock = () => {
@@ -240,6 +447,13 @@ ${media.templateBlocks
   ].join('\n');
 
   const peerDone = media.peerReviewChecklist.filter((i) => i.checked).length;
+  const hasAnyAiFieldsFilled = Boolean(
+    media.classroomStrategy.trim() ||
+      media.offlineAlternative.trim() ||
+      media.inclusiveAdaptation.trim() ||
+      media.pelitaLobarLink.trim() ||
+      media.bsanLink.trim()
+  );
 
   return (
     <div className="space-y-6">
@@ -249,7 +463,7 @@ ${media.templateBlocks
           <p className="text-xs font-semibold text-[#2563EB]">Modul 01 · Lembar Kerja 1 (LK 1)</p>
           <h1 className="mt-1 text-2xl font-bold text-[#102C58]">Learning Media Studio</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Rancang media pembelajaran SD/MI berbasis kebutuhan murid, siapkan alternatif luring, dan susun prompt R-T-C-F.
+            Rancang LK 1 dengan pengisian otomatis AI yang dapat disesuaikan, lalu buat prompt R-T-C-F untuk menghasilkan Mini App di Gemini Canvas atau ChatGPT.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -280,7 +494,7 @@ ${media.templateBlocks
       >
         {[
           { id: 'lk1', label: '1. Formulir LK 1' },
-          { id: 'ai', label: '2. Prompt R-T-C-F & AI' },
+          { id: 'ai', label: '2. Prompt Mini App (Gemini Canvas / ChatGPT)' },
           { id: 'template', label: '3. Editor Template Media' },
           { id: 'review', label: `4. Uji Sejawat (${peerDone}/${media.peerReviewChecklist.length}) & Tautan` },
         ].map((tab) => {
@@ -307,275 +521,498 @@ ${media.templateBlocks
       {/* Tab 1: LK 1 Form */}
       {activeTab === 'lk1' && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-6">
-          <div className="grid gap-5 md:grid-cols-2">
-            <div className="md:col-span-2">
-              <label htmlFor="lk1-title" className="block text-xs font-semibold text-slate-700">
-                Judul Media Pembelajaran
-              </label>
-              <input
-                id="lk1-title"
-                type="text"
-                value={media.title}
-                onChange={(e) => updateMedia({ title: e.target.value })}
-                placeholder="Contoh: Simulasi Pecahan Kue Tradisional Lombok"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
+          {/* Bagian A: Core Context Filled by Teacher */}
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-[#102C58]">
+                Bagian A — Identitas Media & Kebutuhan Belajar Murid
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Isi informasi dasar kelas berikut. Setelah Judul/Topik dan Tujuan Pembelajaran terisi, 5 kolom pedagogi di Bagian B dapat terisi otomatis dengan bantuan AI.
+              </p>
             </div>
 
-            {/* Jenjang SD/MI & Kelas 1-6 */}
-            <div>
-              <span className="block text-xs font-semibold text-slate-700">Jenjang Satuan Pendidikan</span>
-              <div className="mt-1.5 flex gap-2">
-                {(['SD', 'MI'] as SchoolLevel[]).map((lvl) => (
-                  <button
-                    key={lvl}
-                    type="button"
-                    onClick={() => updateMedia({ schoolLevel: lvl })}
-                    className={`min-h-10 flex-1 rounded-lg border px-4 py-2 text-sm font-semibold ${
-                      media.schoolLevel === lvl
-                        ? 'border-[#2563EB] bg-[#2563EB] text-white'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    {lvl}
-                  </button>
-                ))}
+            <div className="grid gap-5 md:grid-cols-2">
+              <div className="md:col-span-2">
+                <label htmlFor="lk1-title" className="block text-xs font-semibold text-slate-700">
+                  Judul Media Pembelajaran
+                </label>
+                <input
+                  id="lk1-title"
+                  type="text"
+                  value={media.title}
+                  onChange={(e) => updateMedia({ title: e.target.value })}
+                  placeholder="Contoh: Simulasi Pecahan Kue Tradisional Lombok"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
               </div>
-            </div>
 
-            <div>
-              <span className="block text-xs font-semibold text-slate-700">Kelas (1–6)</span>
-              <div className="mt-1.5 grid grid-cols-6 gap-1.5">
-                {GRADES.map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => updateMedia({ grade: g })}
-                    className={`min-h-10 rounded-lg border text-sm font-semibold tabular-nums ${
-                      media.grade === g
-                        ? 'border-[#102C58] bg-[#102C58] text-white'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    {g}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Fokus Literasi, Numerasi, Karakter */}
-            <div>
-              <span className="block text-xs font-semibold text-slate-700">
-                Fokus Penguatan (boleh pilih lebih dari satu)
-              </span>
-              <div className="mt-1.5 flex flex-wrap gap-2">
-                {FOCUSES.map((focus) => {
-                  const selected = media.focuses.includes(focus);
-                  return (
+              {/* Jenjang SD/MI & Kelas 1-6 */}
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">
+                  Jenjang Satuan Pendidikan
+                </span>
+                <div className="mt-1.5 flex gap-2">
+                  {(['SD', 'MI'] as SchoolLevel[]).map((lvl) => (
                     <button
-                      key={focus}
+                      key={lvl}
                       type="button"
-                      onClick={() => toggleFocus(focus)}
-                      className={`min-h-10 rounded-lg border px-4 py-2 text-xs font-semibold ${
-                        selected
-                          ? 'border-[#2563EB] bg-blue-50 text-[#102C58]'
-                          : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                      onClick={() => updateMedia({ schoolLevel: lvl })}
+                      className={`min-h-10 flex-1 rounded-lg border px-4 py-2 text-sm font-semibold ${
+                        media.schoolLevel === lvl
+                          ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      {selected ? `✓ ${focus}` : focus}
+                      {lvl}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
-            </div>
 
-            {/* Jenis Media */}
-            <div>
-              <label htmlFor="lk1-mediatype" className="block text-xs font-semibold text-slate-700">
-                Jenis Media Pembelajaran
-              </label>
-              <select
-                id="lk1-mediatype"
-                value={media.mediaType}
-                onChange={(e) => updateMedia({ mediaType: e.target.value as MediaType })}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              >
-                {MEDIA_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </div>
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">Kelas (1–6)</span>
+                <div className="mt-1.5 grid grid-cols-6 gap-1.5">
+                  {GRADES.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => updateMedia({ grade: g })}
+                      className={`min-h-10 rounded-lg border text-sm font-semibold tabular-nums ${
+                        media.grade === g
+                          ? 'border-[#102C58] bg-[#102C58] text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-            <div className="md:col-span-2">
-              <label htmlFor="lk1-topic" className="block text-xs font-semibold text-slate-700">
-                Topik / Materi Pembelajaran
-              </label>
-              <input
-                id="lk1-topic"
-                type="text"
-                value={media.subjectTopic}
-                onChange={(e) => updateMedia({ subjectTopic: e.target.value })}
-                placeholder="Contoh: Membandingkan Pecahan Sederhana / Membaca Pemahaman Teks Pendek"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
-            </div>
+              {/* Fokus Literasi, Numerasi, Karakter */}
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">
+                  Fokus Penguatan (boleh pilih lebih dari satu)
+                </span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {FOCUSES.map((focus) => {
+                    const selected = media.focuses.includes(focus);
+                    return (
+                      <button
+                        key={focus}
+                        type="button"
+                        onClick={() => toggleFocus(focus)}
+                        className={`min-h-10 rounded-lg border px-4 py-2 text-xs font-semibold ${
+                          selected
+                            ? 'border-[#2563EB] bg-blue-50 text-[#102C58]'
+                            : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {selected ? `✓ ${focus}` : focus}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-            <div>
-              <label htmlFor="lk1-objective" className="block text-xs font-semibold text-slate-700">
-                Tujuan Pembelajaran
-              </label>
-              <textarea
-                id="lk1-objective"
-                rows={3}
-                value={media.learningObjective}
-                onChange={(e) => updateMedia({ learningObjective: e.target.value })}
-                placeholder="Rumuskan kemampuan konkret yang diharapkan dikuasai murid setelah belajar..."
-                className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
-            </div>
+              {/* Jenis Media */}
+              <div>
+                <label htmlFor="lk1-mediatype" className="block text-xs font-semibold text-slate-700">
+                  Jenis Media Pembelajaran
+                </label>
+                <select
+                  id="lk1-mediatype"
+                  value={media.mediaType}
+                  onChange={(e) => updateMedia({ mediaType: e.target.value as MediaType })}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                >
+                  {MEDIA_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label htmlFor="lk1-difficulties" className="block text-xs font-semibold text-slate-700">
-                Kesulitan Belajar Murid
-              </label>
-              <textarea
-                id="lk1-difficulties"
-                rows={3}
-                value={media.studentDifficulties}
-                onChange={(e) => updateMedia({ studentDifficulties: e.target.value })}
-                placeholder="Uraikan miskonsepsi atau hambatan yang sering ditemui murid di kelas..."
-                className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
-            </div>
+              <div className="md:col-span-2">
+                <label htmlFor="lk1-topic" className="block text-xs font-semibold text-slate-700">
+                  Topik / Materi Pembelajaran
+                </label>
+                <input
+                  id="lk1-topic"
+                  type="text"
+                  value={media.subjectTopic}
+                  onChange={(e) => updateMedia({ subjectTopic: e.target.value })}
+                  placeholder="Contoh: Membandingkan Pecahan Sederhana / Membaca Pemahaman Teks Pendek"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
 
-            <div className="md:col-span-2">
-              <label htmlFor="lk1-strategy" className="block text-xs font-semibold text-slate-700">
-                Strategi Penggunaan Media di Kelas (termasuk pemanfaatan PID)
-              </label>
-              <textarea
-                id="lk1-strategy"
-                rows={3}
-                value={media.classroomStrategy}
-                onChange={(e) => updateMedia({ classroomStrategy: e.target.value })}
-                placeholder="Jelaskan langkah apersepsi, eksplorasi murid di papan/kelompok, hingga refleksi..."
-                className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
-            </div>
+              <div>
+                <label htmlFor="lk1-objective" className="block text-xs font-semibold text-slate-700">
+                  Tujuan Pembelajaran
+                </label>
+                <textarea
+                  id="lk1-objective"
+                  rows={3}
+                  value={media.learningObjective}
+                  onChange={(e) => updateMedia({ learningObjective: e.target.value })}
+                  placeholder="Rumuskan kemampuan konkret yang diharapkan dikuasai murid setelah belajar..."
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
 
-            <div>
-              <label htmlFor="lk1-offline" className="block text-xs font-semibold text-slate-700">
-                Alternatif Pembelajaran Luring (saat tanpa internet/listrik)
-              </label>
-              <textarea
-                id="lk1-offline"
-                rows={3}
-                value={media.offlineAlternative}
-                onChange={(e) => updateMedia({ offlineAlternative: e.target.value })}
-                placeholder="Contoh: Kartu cetak kertas, benda konkret sekitar kelas, papan tulis manual..."
-                className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="lk1-inclusive" className="block text-xs font-semibold text-slate-700">
-                Penyesuaian Pembelajaran Inklusif
-              </label>
-              <textarea
-                id="lk1-inclusive"
-                rows={3}
-                value={media.inclusiveAdaptation}
-                onChange={(e) => updateMedia({ inclusiveAdaptation: e.target.value })}
-                placeholder="Contoh: Huruf besar kontras tinggi, instruksi bertahap, pendampingan teman sebaya..."
-                className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="lk1-pelita" className="block text-xs font-semibold text-slate-700">
-                Kaitan PELITA LOBAR
-              </label>
-              <textarea
-                id="lk1-pelita"
-                rows={2}
-                value={media.pelitaLobarLink}
-                onChange={(e) => updateMedia({ pelitaLobarLink: e.target.value })}
-                placeholder="Jelaskan keterkaitan media dengan penguatan literasi/numerasi PELITA LOBAR..."
-                className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="lk1-bsan" className="block text-xs font-semibold text-slate-700">
-                Kaitan BSAN (Belajar Aman dan Nyaman)
-              </label>
-              <textarea
-                id="lk1-bsan"
-                rows={2}
-                value={media.bsanLink}
-                onChange={(e) => updateMedia({ bsanLink: e.target.value })}
-                placeholder="Jelaskan prinsip aman, ramah anak, anti-perundungan, dan umpan balik positif..."
-                className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
-              />
+              <div>
+                <label htmlFor="lk1-difficulties" className="block text-xs font-semibold text-slate-700">
+                  Kesulitan Belajar Murid
+                </label>
+                <textarea
+                  id="lk1-difficulties"
+                  rows={3}
+                  value={media.studentDifficulties}
+                  onChange={(e) => updateMedia({ studentDifficulties: e.target.value })}
+                  placeholder="Uraikan miskonsepsi atau hambatan yang sering ditemui murid di kelas..."
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="flex justify-end border-t border-slate-100 pt-4">
+          {/* Bagian B: 5 AI-Assisted Pedagogical Fields (Fully Editable) */}
+          <div className="border-t border-slate-200 pt-6 space-y-5">
+            <div className="flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <h2 className="text-base font-bold text-[#102C58]">
+                  Bagian B — Strategi Kelas, Luring, Inklusif, PELITA LOBAR & BSAN
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-600">
+                  Kelima kolom di bawah ini terisi otomatis dengan bantuan AI berdasarkan Bagian A, dan tetap bebas Bapak/Ibu sesuaikan langsung.
+                </p>
+                <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={autoFillEnabled}
+                    onChange={(e) => setAutoFillEnabled(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-[#2563EB]"
+                  />
+                  <span>Isi otomatis dengan AI saat Bagian A selesai diisi (jika 5 kolom masih kosong)</span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                disabled={isAutoFilling}
+                onClick={() => void runLk1AiAutofill({ overwriteExisting: true, silent: false })}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                {isAutoFilling ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Menyusun dengan AI…
+                  </>
+                ) : hasAnyAiFieldsFilled ? (
+                  <>
+                    <RefreshCw className="h-4 w-4" />
+                    Perbarui 5 Kolom dengan AI
+                  </>
+                ) : (
+                  <>
+                    <Wand2 className="h-4 w-4" />
+                    Isi Otomatis 5 Kolom (AI)
+                  </>
+                )}
+              </button>
+            </div>
+
+            {autoFillError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <span>{autoFillError}</span>
+              </div>
+            )}
+
+            {autoFillInfo && !autoFillError && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 rounded-lg border border-green-200 bg-green-50/70 p-3.5 text-xs text-slate-800"
+              >
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]" />
+                <span>{autoFillInfo}</span>
+              </div>
+            )}
+
+            <div className="grid gap-5 md:grid-cols-2">
+              <div className="md:col-span-2">
+                <label htmlFor="lk1-strategy" className="block text-xs font-semibold text-slate-700">
+                  Strategi Penggunaan Media di Kelas (termasuk pemanfaatan PID) · Dibantu AI, dapat disesuaikan
+                </label>
+                <textarea
+                  id="lk1-strategy"
+                  rows={3}
+                  value={media.classroomStrategy}
+                  onChange={(e) => updateMedia({ classroomStrategy: e.target.value })}
+                  placeholder="Terisi otomatis AI atau tulis langkah apersepsi, eksplorasi murid di PID/kelompok, hingga refleksi..."
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lk1-offline" className="block text-xs font-semibold text-slate-700">
+                  Alternatif Pembelajaran Luring · Dibantu AI, dapat disesuaikan
+                </label>
+                <textarea
+                  id="lk1-offline"
+                  rows={3}
+                  value={media.offlineAlternative}
+                  onChange={(e) => updateMedia({ offlineAlternative: e.target.value })}
+                  placeholder="Terisi otomatis AI atau tulis alternatif kartu cetak kertas, benda konkret sekitar kelas, papan tulis manual..."
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lk1-inclusive" className="block text-xs font-semibold text-slate-700">
+                  Penyesuaian Pembelajaran Inklusif · Dibantu AI, dapat disesuaikan
+                </label>
+                <textarea
+                  id="lk1-inclusive"
+                  rows={3}
+                  value={media.inclusiveAdaptation}
+                  onChange={(e) => updateMedia({ inclusiveAdaptation: e.target.value })}
+                  placeholder="Terisi otomatis AI atau tulis huruf besar kontras tinggi, instruksi bertahap, pendampingan teman sebaya..."
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lk1-pelita" className="block text-xs font-semibold text-slate-700">
+                  Kaitan PELITA LOBAR · Dibantu AI, dapat disesuaikan
+                </label>
+                <textarea
+                  id="lk1-pelita"
+                  rows={3}
+                  value={media.pelitaLobarLink}
+                  onChange={(e) => updateMedia({ pelitaLobarLink: e.target.value })}
+                  placeholder="Terisi otomatis AI atau jelaskan keterkaitan media dengan penguatan literasi/numerasi PELITA LOBAR..."
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lk1-bsan" className="block text-xs font-semibold text-slate-700">
+                  Kaitan BSAN (Belajar Aman dan Nyaman) · Dibantu AI, dapat disesuaikan
+                </label>
+                <textarea
+                  id="lk1-bsan"
+                  rows={3}
+                  value={media.bsanLink}
+                  onChange={(e) => updateMedia({ bsanLink: e.target.value })}
+                  placeholder="Terisi otomatis AI atau jelaskan prinsip aman, ramah anak, anti-perundungan, dan umpan balik positif..."
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+            <p className="text-xs text-slate-500">
+              Seluruh isian LK 1 di atas otomatis masuk ke dalam Prompt R-T-C-F Mini App.
+            </p>
             <button
               type="button"
               onClick={() => {
-                handleGeneratePrompt();
+                handleGeneratePrompt('mini-app-canvas');
                 setActiveTab('ai');
               }}
               className="min-h-10 rounded-lg bg-[#2563EB] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
             >
-              Lanjut ke Prompt R-T-C-F
+              Lanjut ke Prompt Mini App (Gemini Canvas / ChatGPT)
             </button>
           </div>
         </section>
       )}
 
-      {/* Tab 2: R-T-C-F Prompt & Manual AI Workflow */}
+      {/* Tab 2: R-T-C-F Mini App Prompt & Manual AI Workflow */}
       {activeTab === 'ai' && (
-        <AIWorkflowPanel
-          title="Prompt Generator Berbasis R-T-C-F (Role · Task · Context · Format)"
-          subtitle="Susun prompt dari isian LK 1, salin ke ChatGPT atau Gemini milik Bapak/Ibu, lalu tempel dan tinjau hasilnya di bawah ini."
-          promptValue={media.rtcfPrompt}
-          pastedResult={media.aiPastedResult}
-          reviewNotes={media.aiReviewedNotes}
-          savedAt={media.aiResultSavedAt}
-          onGeneratePrompt={handleGeneratePrompt}
-          onPromptChange={(next) => updateMedia({ rtcfPrompt: next })}
-          onPastedResultChange={(next) => updateMedia({ aiPastedResult: next })}
-          onReviewNotesChange={(next) => updateMedia({ aiReviewedNotes: next })}
-          onSaveResult={() => {
-            updateMedia({ aiResultSavedAt: new Date().toISOString() });
-            onNotify('Hasil AI yang telah ditinjau guru berhasil disimpan.', 'success');
-          }}
-          onApplyToEditor={() => {
-            const parts = media.aiPastedResult
-              .split(/\n{2,}/)
-              .map((p) => p.trim())
-              .filter(Boolean)
-              .slice(0, 6);
-            if (parts.length > 0) {
-              updateMedia({
-                templateBlocks: parts.map((body, idx) => ({
-                  id: `blk-ai-${Date.now()}-${idx}`,
-                  section: `Bagian ${idx + 1}`,
-                  heading: body.split('\n')[0].slice(0, 80),
-                  body,
-                  teacherNote: 'Hasil tinjauan guru dari draf AI.',
-                })),
-              });
-              setActiveTab('template');
-              onNotify('Hasil AI telah dimuat ke Editor Template Media untuk disunting.', 'success');
+        <div className="space-y-5">
+          {/* Prompt Mode Selector + Canvas Instructions */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-base font-bold text-[#102C58]">
+                  Pilih Jenis Keluaran Prompt R-T-C-F
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Mode Mini App menghasilkan prompt siap tempel ke <strong>Gemini Canvas</strong> atau <strong>ChatGPT Canvas</strong> agar langsung menjadi aplikasi pembelajaran interaktif (HTML mandiri) yang bisa dijalankan di PID maupun luring.
+                </p>
+              </div>
+              <div className="flex gap-1.5 rounded-lg border border-slate-200 bg-slate-100 p-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPromptMode('mini-app-canvas');
+                    handleGeneratePrompt('mini-app-canvas');
+                  }}
+                  className={`min-h-9 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                    promptMode === 'mini-app-canvas'
+                      ? 'bg-white text-[#102C58] shadow-sm'
+                      : 'text-slate-600 hover:text-[#102C58]'
+                  }`}
+                >
+                  Mini App (Gemini Canvas / ChatGPT)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPromptMode('lesson-draft');
+                    handleGeneratePrompt('lesson-draft');
+                  }}
+                  className={`min-h-9 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                    promptMode === 'lesson-draft'
+                      ? 'bg-white text-[#102C58] shadow-sm'
+                      : 'text-slate-600 hover:text-[#102C58]'
+                  }`}
+                >
+                  Draf Materi Teks
+                </button>
+              </div>
+            </div>
+
+            {promptMode === 'mini-app-canvas' && (
+              <ol className="grid gap-2.5 border-t border-slate-100 pt-3.5 text-xs text-slate-700 sm:grid-cols-3">
+                <li className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <strong className="text-[#102C58]">1. Salin Prompt Mini App</strong>
+                  <p className="mt-1 text-slate-600">
+                    Klik <em>Buat Prompt</em> lalu <em>Salin Prompt</em>. Seluruh isian LK 1 Anda sudah tertanam di dalamnya.
+                  </p>
+                </li>
+                <li className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <strong className="text-[#102C58]">2. Jalankan di Gemini Canvas / ChatGPT</strong>
+                  <p className="mt-1 text-slate-600">
+                    Aktifkan fitur <strong>Canvas</strong> di Gemini atau ChatGPT, tempel prompt, lalu uji pratinjau Mini App-nya.
+                  </p>
+                </li>
+                <li className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <strong className="text-[#102C58]">3. Simpan & Uji Luring di Sini</strong>
+                  <p className="mt-1 text-slate-600">
+                    Tempel kode HTML hasil Canvas pada kolom bawah untuk langsung mempratinjau dan mengunduh file <code>.html</code> luring.
+                  </p>
+                </li>
+              </ol>
+            )}
+          </section>
+
+          <AIWorkflowPanel
+            title={
+              promptMode === 'mini-app-canvas'
+                ? 'Prompt Generator Mini App R-T-C-F (Gemini Canvas / ChatGPT)'
+                : 'Prompt Generator Draf Media R-T-C-F (Role · Task · Context · Format)'
             }
-          }}
-          applyLabel="Muat ke Template Media"
-          onNotify={onNotify}
-        />
+            subtitle={
+              promptMode === 'mini-app-canvas'
+                ? 'Susun prompt siap pakai untuk membuat Mini App pembelajaran interaktif di Gemini Canvas atau ChatGPT Canvas.'
+                : 'Susun prompt draf teks dari isian LK 1, salin ke ChatGPT atau Gemini, lalu tempel dan tinjau hasilnya.'
+            }
+            promptValue={media.rtcfPrompt}
+            pastedResult={media.aiPastedResult}
+            reviewNotes={media.aiReviewedNotes}
+            savedAt={media.aiResultSavedAt}
+            geminiLabel="Buka Gemini Canvas"
+            chatGptLabel="Buka ChatGPT"
+            pastedPlaceholder={
+              promptMode === 'mini-app-canvas'
+                ? 'Tempel kode HTML Mini App (<!DOCTYPE html>...) atau tautan/hasil keluaran dari Gemini Canvas / ChatGPT di sini...'
+                : 'Tempel hasil keluaran dari ChatGPT atau Gemini di sini, lalu periksa kembali kebenaran fakta...'
+            }
+            onGeneratePrompt={() => handleGeneratePrompt()}
+            onPromptChange={(next) => updateMedia({ rtcfPrompt: next })}
+            onPastedResultChange={(next) => updateMedia({ aiPastedResult: next })}
+            onReviewNotesChange={(next) => updateMedia({ aiReviewedNotes: next })}
+            onSaveResult={() => {
+              updateMedia({ aiResultSavedAt: new Date().toISOString() });
+              onNotify('Hasil AI yang telah ditinjau guru berhasil disimpan.', 'success');
+            }}
+            onApplyToEditor={() => {
+              if (detectedMiniAppHtml) {
+                setShowMiniAppPreview(true);
+                onNotify('Kode HTML Mini App terdeteksi dan ditampilkan pada pratinjau langsung.', 'success');
+                return;
+              }
+              const parts = media.aiPastedResult
+                .split(/\n{2,}/)
+                .map((p) => p.trim())
+                .filter(Boolean)
+                .slice(0, 6);
+              if (parts.length > 0) {
+                updateMedia({
+                  templateBlocks: parts.map((body, idx) => ({
+                    id: `blk-ai-${Date.now()}-${idx}`,
+                    section: `Bagian ${idx + 1}`,
+                    heading: body.split('\n')[0].slice(0, 80),
+                    body,
+                    teacherNote: 'Hasil tinjauan guru dari draf AI.',
+                  })),
+                });
+                setActiveTab('template');
+                onNotify('Hasil AI telah dimuat ke Editor Template Media untuk disunting.', 'success');
+              }
+            }}
+            applyLabel={detectedMiniAppHtml ? 'Pratinjau Mini App' : 'Muat ke Template Media'}
+            onNotify={onNotify}
+          />
+
+          {/* Live Sandboxed Mini App Preview & Offline HTML Download */}
+          {detectedMiniAppHtml && (
+            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Code2 className="h-5 w-5 text-[#2563EB]" />
+                  <div>
+                    <h3 className="text-sm font-bold text-[#102C58]">
+                      Kode HTML Mini App Terdeteksi
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      Uji langsung di kotak pratinjau terisolasi atau unduh sebagai berkas <code>.html</code> agar bisa dijalankan luring di PID kelas.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowMiniAppPreview((v) => !v)}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Eye className="h-4 w-4" />
+                    {showMiniAppPreview ? 'Sembunyikan Pratinjau' : 'Jalankan Pratinjau Mini App'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadMiniAppHtml}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#16A34A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-green-700"
+                  >
+                    <Download className="h-4 w-4" />
+                    Unduh Mini App (.html Luring)
+                  </button>
+                </div>
+              </div>
+
+              {showMiniAppPreview && (
+                <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
+                  <iframe
+                    title="Pratinjau Mini App Pembelajaran"
+                    sandbox="allow-scripts"
+                    srcDoc={detectedMiniAppHtml}
+                    className="h-[520px] w-full border-0"
+                  />
+                </div>
+              )}
+            </section>
+          )}
+        </div>
       )}
 
       {/* Tab 3: Template-based Media Editor */}
@@ -780,7 +1217,7 @@ ${media.templateBlocks
               <h2 className="text-base font-bold text-[#102C58]">Penyimpanan Tautan Media</h2>
             </div>
             <p className="text-sm text-slate-600">
-              Simpan tautan Canva, Google Slides, Wordwall, Quizizz, atau materi pendukung lainnya milik Bapak/Ibu.
+              Simpan tautan Mini App Gemini Canvas, ChatGPT, Canva, Google Slides, Wordwall, atau Quizizz milik Bapak/Ibu.
             </p>
 
             <form onSubmit={handleAddLink} className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
@@ -789,7 +1226,7 @@ ${media.templateBlocks
                   type="text"
                   value={newLinkLabel}
                   onChange={(e) => setNewLinkLabel(e.target.value)}
-                  placeholder="Nama tautan (mis. Slide Pecahan)"
+                  placeholder="Nama tautan (mis. Mini App Pecahan)"
                   className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800"
                 />
                 <select

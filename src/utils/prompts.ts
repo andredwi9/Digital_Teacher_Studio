@@ -1,6 +1,11 @@
 import type { ArticleData, LearningMediaData } from '../types/studio';
 
-export function buildRtcfMediaPrompt(media: LearningMediaData): string {
+export type MediaPromptMode = 'mini-app-canvas' | 'lesson-draft';
+
+export function buildRtcfMediaPrompt(
+  media: LearningMediaData,
+  mode: MediaPromptMode = 'mini-app-canvas'
+): string {
   const focuses = media.focuses.length > 0 ? media.focuses.join(', ') : 'Literasi/Numerasi/Karakter';
   const title = media.title.trim() || '(Belum diisi)';
   const topic = media.subjectTopic.trim() || '(Belum diisi)';
@@ -9,11 +14,51 @@ export function buildRtcfMediaPrompt(media: LearningMediaData): string {
   const strategy = media.classroomStrategy.trim() || '(Belum diisi)';
   const offlineAlt = media.offlineAlternative.trim() || '(Belum diisi)';
   const inclusive = media.inclusiveAdaptation.trim() || '(Belum diisi)';
-  const pelita = media.pelitaLobarLink.trim() || 'Disesuaikan dengan penguatan literasi/numerasi PELITA LOBAR';
-  const bsan = media.bsanLink.trim() || 'Mengintegrasikan prinsip belajar aman, nyaman, dan ramah anak (BSAN)';
+  const pelita =
+    media.pelitaLobarLink.trim() ||
+    'Disesuaikan dengan penguatan literasi/numerasi kontekstual PELITA LOBAR';
+  const bsan =
+    media.bsanLink.trim() ||
+    'Mengintegrasikan prinsip Belajar Aman dan Nyaman (BSAN) yang ramah anak';
+
+  if (mode === 'mini-app-canvas') {
+    return [
+      '=== PROMPT R-T-C-F — MINI APP PEMBELAJARAN INTERAKTIF (GEMINI CANVAS / CHATGPT) ===',
+      '',
+      '1. ROLE (Peran):',
+      `Bertindaklah sebagai Senior Educational Technology Developer, desainer UI/UX ramah anak, dan guru ${media.schoolLevel} kelas ${media.grade} berpengalaman di Kabupaten Lombok Barat.`,
+      '',
+      '2. TASK (Tugas Utama — Buat Mini App Siap Jalan di Canvas):',
+      `Bangun 1 MINI APP pembelajaran interaktif lengkap dan langsung dapat dimainkan di Gemini Canvas atau ChatGPT Canvas untuk media "${media.mediaType}" berjudul "${title}" pada topik "${topic}" (Fokus: ${focuses}).`,
+      'Mini App WAJIB memiliki fitur nyata berikut:',
+      'a) Layar Pembuka Ramah Anak: Judul jelas, tujuan belajar singkat, dan tombol "Mulai Belajar" besar yang nyaman disentuh di Papan Interaktif Digital (PID), tablet, maupun ponsel.',
+      'b) Area Eksplorasi Visual Interaktif: Simulasi/manipulatif visual konkret (menggunakan SVG/Canvas/HTML interaktif) yang langsung membantu murid mengatasi kesulitan belajar yang disebutkan pada konteks.',
+      'c) Aktivitas Latihan & Permainan (minimal 5 tantangan bertahap): Ada tombol pilih/geser/cocokkan, skor penyemangat, dan umpan balik positif serta penjelasan ramah anak (tanpa suara/pesan yang mempermalukan kesalahan).',
+      'd) Panel "Panduan Guru & Mode Luring": Tombol khusus guru di sudut atas yang menampilkan strategi penggunaan di kelas, alternatif luring tanpa internet, dan catatan inklusif.',
+      'e) Kontrol Aksesibilitas Inklusif di Layar: Tombol ubah ukuran huruf (Normal/Besar), mode kontras tinggi, tombol ulangi, dan ukuran tombol sentuh minimal 48px.',
+      '',
+      '3. CONTEXT (Rancangan LK 1 Guru):',
+      `- Jenjang & Kelas: ${media.schoolLevel} Kelas ${media.grade}`,
+      `- Fokus Penguatan: ${focuses}`,
+      `- Jenis Media: ${media.mediaType}`,
+      `- Tujuan Pembelajaran: ${objective}`,
+      `- Kesulitan Belajar Murid: ${difficulties}`,
+      `- Strategi Penggunaan di Kelas: ${strategy}`,
+      `- Alternatif Pembelajaran Luring: ${offlineAlt}`,
+      `- Penyesuaian Pembelajaran Inklusif: ${inclusive}`,
+      `- Kaitan PELITA LOBAR: ${pelita}`,
+      `- Kaitan BSAN: ${bsan}`,
+      '',
+      '4. FORMAT KELUARAN (SIAP GEMINI CANVAS / CHATGPT CANVAS & LURING):',
+      '- Keluarkan SATU berkas HTML lengkap dan mandiri (<!DOCTYPE html> dengan CSS dan JavaScript inline di dalam satu file) agar langsung merender di pratinjau Gemini Canvas / ChatGPT Canvas dan dapat diunduh sebagai file .html untuk dipakai luring di kelas tanpa internet.',
+      '- Jangan gunakan gambar eksternal yang rawan rusak; gunakan ilustrasi SVG inline buatan sendiri yang rapi dan kontekstual dengan keseharian di Lombok Barat.',
+      '- Desain bersih, modern, kontras tinggi (palet Navy #102C58, Biru #2563EB, Kuning Aksen #F5B82E, latar terang #F8FAFC), responsif untuk layar PID (16:9), laptop, dan smartphone.',
+      '- KEAMANAN & PERLINDUNGAN ANAK: Dilarang meminta data pribadi murid (nama lengkap, NISN, nomor HP, email, lokasi, atau akses kamera), dan dilarang mengarang data statistik atau kutipan palsu.',
+    ].join('\n');
+  }
 
   return [
-    '=== PROMPT R-T-C-F — RANCANGAN MEDIA PEMBELAJARAN (LK 1) ===',
+    '=== PROMPT R-T-C-F — DRAF KONTEN MEDIA PEMBELAJARAN (LK 1) ===',
     '',
     '1. ROLE (Peran):',
     `Bertindaklah sebagai perancang media pembelajaran ${media.schoolLevel} kelas ${media.grade} dan spesialis pedagogi inklusif untuk guru SD/MI Kabupaten Lombok Barat.`,
@@ -40,7 +85,27 @@ export function buildRtcfMediaPrompt(media: LearningMediaData): string {
   ].join('\n');
 }
 
-export function buildArticlePrompt(article: ArticleData, schoolInfo?: { teacherName?: string; schoolName?: string }): string {
+export function extractHtmlMiniAppCode(rawResult: string): string | null {
+  const trimmed = rawResult.trim();
+  if (!trimmed) return null;
+
+  const fencedMatch = trimmed.match(/```(?:html)?\s*([\s\S]*?)```/i);
+  const candidate = (fencedMatch ? fencedMatch[1] : trimmed).trim();
+
+  if (
+    /<!doctype\s+html/i.test(candidate) ||
+    /<html[\s>]/i.test(candidate) ||
+    (/<body[\s>]/i.test(candidate) && /<\/body>/i.test(candidate))
+  ) {
+    return candidate;
+  }
+  return null;
+}
+
+export function buildArticlePrompt(
+  article: ArticleData,
+  schoolInfo?: { teacherName?: string; schoolName?: string }
+): string {
   const teacher = schoolInfo?.teacherName?.trim() || 'Guru SD/MI';
   const school = schoolInfo?.schoolName?.trim() || 'Satuan Pendidikan SD/MI Lombok Barat';
 

@@ -2,5 +2,7 @@
   "name": "Digital Teacher Studio",
   "description": "Aplikasi produktivitas pendidikan luring (local-first PWA) untuk Guru Inti SD dan MI dalam pelatihan Komdigi × INOVASI Kabupaten Lombok Barat.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

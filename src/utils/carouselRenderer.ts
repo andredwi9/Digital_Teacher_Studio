@@ -316,16 +316,26 @@ export async function renderCarouselSlideToCanvas(
 
   ctx.fillStyle = effectiveMuted;
   ctx.font = `500 24px ${fontStack}`;
-  ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(
-    slide.footerNote || 'Praktik Baik Guru SD/MI · Komdigi × INOVASI',
-    marginX,
-    footerY + 8
-  );
+
+  const brandText = 'Digital Teacher Studio';
+  const brandWidth = ctx.measureText(brandText).width;
+  const maxLeftWidth = Math.max(180, contentWidth - brandWidth - 36);
+
+  let leftFooter =
+    slide.footerNote || 'Praktik Baik Guru SD/MI · Komdigi × INOVASI';
+  if (ctx.measureText(leftFooter).width > maxLeftWidth) {
+    while (leftFooter.length > 4 && ctx.measureText(`${leftFooter}…`).width > maxLeftWidth) {
+      leftFooter = leftFooter.slice(0, -1).trimEnd();
+    }
+    leftFooter = `${leftFooter}…`;
+  }
+
+  ctx.textAlign = 'left';
+  ctx.fillText(leftFooter, marginX, footerY + 8);
 
   ctx.textAlign = 'right';
-  ctx.fillText('Digital Teacher Studio', W - marginX, footerY + 8);
+  ctx.fillText(brandText, W - marginX, footerY + 8);
 }
 
 export async function exportSlideAsPng(

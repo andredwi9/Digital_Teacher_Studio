@@ -22,6 +22,9 @@ interface AIWorkflowPanelProps {
   onSaveResult: () => void;
   onApplyToEditor?: () => void;
   applyLabel?: string;
+  geminiLabel?: string;
+  chatGptLabel?: string;
+  pastedPlaceholder?: string;
   onNotify: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -39,6 +42,9 @@ export const AIWorkflowPanel: React.FC<AIWorkflowPanelProps> = ({
   onSaveResult,
   onApplyToEditor,
   applyLabel = 'Terapkan ke Editor',
+  geminiLabel = 'Buka Gemini',
+  chatGptLabel = 'Buka ChatGPT',
+  pastedPlaceholder = 'Tempel hasil keluaran dari ChatGPT atau Gemini di sini, lalu periksa kembali kebenaran fakta dan kesesuaian dengan kelas Anda...',
   onNotify,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -98,17 +104,17 @@ export const AIWorkflowPanel: React.FC<AIWorkflowPanelProps> = ({
             rel="noopener noreferrer"
             className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-[#2563EB] whitespace-nowrap shrink-0"
           >
-            Buka ChatGPT
+            {chatGptLabel}
             <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
           </a>
 
           <a
-            href="https://gemini.google.com"
+            href="https://gemini.google.com/app"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-[#2563EB] whitespace-nowrap shrink-0"
           >
-            Buka Gemini
+            {geminiLabel}
             <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
           </a>
         </div>
@@ -137,7 +143,7 @@ export const AIWorkflowPanel: React.FC<AIWorkflowPanelProps> = ({
             value={pastedResult}
             onChange={(e) => onPastedResultChange(e.target.value)}
             rows={6}
-            placeholder="Tempel hasil keluaran dari ChatGPT atau Gemini di sini, lalu periksa kembali kebenaran fakta dan kesesuaian dengan kelas Anda..."
+            placeholder={pastedPlaceholder}
             className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm leading-relaxed text-slate-800 focus:border-[#2563EB] focus:outline-none"
           />
         </div>
