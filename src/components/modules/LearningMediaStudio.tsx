@@ -36,6 +36,10 @@ import { AIWorkflowPanel } from '../shared/AIWorkflowPanel';
 import { ChildProtectionPanel } from '../shared/ChildProtectionPanel';
 
 import { deriveClassroomDataFromMedia, isClassroomOutOfSync } from '../../utils/classroomSync';
+import {
+  generateLocalLk1Autofill,
+  safeParseJsonResponse,
+} from '../../utils/lk1AutofillFallback';
 
 interface LearningMediaStudioProps {
   project: StudioProject;
@@ -138,7 +142,65 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
       setIsAutoFilling(true);
       setAutoFillError(null);
 
+      const applyAutofillFields = (
+        fields: Lk1AutofillResponse,
+        source: 'ai' | 'local',
+        fallbackReason?: string
+      ) => {
+        const overwrite = options?.overwriteExisting ?? true;
+        const latest = mediaRef.current;
+        const patch: Partial<LearningMediaData> = {};
+
+        if (fields.classroomStrategy && (overwrite || !latest.classroomStrategy.trim())) {
+          patch.classroomStrategy = fields.classroomStrategy;
+        }
+        if (fields.offlineAlternative && (overwrite || !latest.offlineAlternative.trim())) {
+          patch.offlineAlternative = fields.offlineAlternative;
+        }
+        if (fields.inclusiveAdaptation && (overwrite || !latest.inclusiveAdaptation.trim())) {
+          patch.inclusiveAdaptation = fields.inclusiveAdaptation;
+        }
+        if (fields.pelitaLobarLink && (overwrite || !latest.pelitaLobarLink.trim())) {
+          patch.pelitaLobarLink = fields.pelitaLobarLink;
+        }
+        if (fields.bsanLink && (overwrite || !latest.bsanLink.trim())) {
+          patch.bsanLink = fields.bsanLink;
+        }
+
+        const mergedMedia = { ...latest, ...patch };
+        patch.rtcfPrompt = buildRtcfMediaPrompt(mergedMedia, promptMode);
+        updateMedia(patch);
+
+        if (source === 'ai') {
+          setAutoFillInfo(
+            'Kelima kolom berhasil diisi otomatis dengan bantuan AI. Bapak/Ibu tetap dapat menyunting setiap kolom sesuai kondisi kelas.'
+          );
+          if (!options?.silent) {
+            onNotify(
+              'Strategi kelas, alternatif luring, inklusif, PELITA LOBAR, dan BSAN terisi otomatis dengan AI.',
+              'success'
+            );
+          }
+        } else {
+          const infoMessage = fallbackReason
+            ? `${fallbackReason} Kelima kolom tetap diisi otomatis menggunakan penyusun cerdas luring dan bebas Bapak/Ibu sesuaikan.`
+            : 'Kelima kolom diisi otomatis menggunakan penyusun cerdas luring (tanpa koneksi server AI) dan bebas Bapak/Ibu sesuaikan.';
+          setAutoFillInfo(infoMessage);
+          if (!options?.silent) {
+            onNotify(
+              'Kelima kolom LK 1 berhasil diisi otomatis (mode cerdas luring) dan siap disesuaikan.',
+              'success'
+            );
+          }
+        }
+      };
+
       try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          applyAutofillFields(generateLocalLk1Autofill(current), 'local', 'Perangkat sedang dalam mode luring.');
+          return;
+        }
+
         const response = await fetch('/api/lk1-autofill', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -154,56 +216,36 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
           }),
         });
 
-        const data = (await response.json()) as Lk1AutofillResponse;
-        if (!response.ok) {
-          throw new Error(
-            data.error ||
-              'Gagal menghubungi layanan AI. Pastikan koneksi aktif atau isi kelima kolom secara manual.'
-          );
-        }
-
-        const overwrite = options?.overwriteExisting ?? true;
-        const latest = mediaRef.current;
-        const patch: Partial<LearningMediaData> = {};
-
-        if (data.classroomStrategy && (overwrite || !latest.classroomStrategy.trim())) {
-          patch.classroomStrategy = data.classroomStrategy;
-        }
-        if (data.offlineAlternative && (overwrite || !latest.offlineAlternative.trim())) {
-          patch.offlineAlternative = data.offlineAlternative;
-        }
-        if (data.inclusiveAdaptation && (overwrite || !latest.inclusiveAdaptation.trim())) {
-          patch.inclusiveAdaptation = data.inclusiveAdaptation;
-        }
-        if (data.pelitaLobarLink && (overwrite || !latest.pelitaLobarLink.trim())) {
-          patch.pelitaLobarLink = data.pelitaLobarLink;
-        }
-        if (data.bsanLink && (overwrite || !latest.bsanLink.trim())) {
-          patch.bsanLink = data.bsanLink;
-        }
-
-        const mergedMedia = { ...latest, ...patch };
-        patch.rtcfPrompt = buildRtcfMediaPrompt(mergedMedia, promptMode);
-        updateMedia(patch);
-
-        setAutoFillInfo(
-          'Kelima kolom berhasil diisi otomatis dengan bantuan AI. Bapak/Ibu tetap dapat menyunting setiap kolom sesuai kondisi kelas.'
+        const parsed = await safeParseJsonResponse<Lk1AutofillResponse>(response);
+        const data = parsed.data;
+        const hasAiFields = Boolean(
+          data &&
+            (data.classroomStrategy ||
+              data.offlineAlternative ||
+              data.inclusiveAdaptation ||
+              data.pelitaLobarLink ||
+              data.bsanLink)
         );
-        if (!options?.silent) {
-          onNotify(
-            'Strategi kelas, alternatif luring, inklusif, PELITA LOBAR, dan BSAN terisi otomatis dengan AI.',
-            'success'
-          );
+
+        if (parsed.ok && parsed.isJson && data && hasAiFields) {
+          applyAutofillFields(data, 'ai');
+          return;
         }
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Tidak dapat terhubung ke layanan AI. Silakan isi kelima kolom secara manual.';
-        setAutoFillError(msg);
-        if (!options?.silent) {
-          onNotify(msg, 'warning');
-        }
+
+        const reason =
+          parsed.status === 429
+            ? 'Kuota server AI sedang padat sementara.'
+            : !parsed.isJson || parsed.status === 404 || parsed.status === 405
+            ? 'Mode pratinjau statis/luring aktif (server AI tidak tersedia di alamat ini).'
+            : data?.error || 'Layanan server AI belum dapat dijangkau.';
+
+        applyAutofillFields(generateLocalLk1Autofill(current), 'local', reason);
+      } catch {
+        applyAutofillFields(
+          generateLocalLk1Autofill(current),
+          'local',
+          'Koneksi ke server AI sedang tidak tersedia.'
+        );
       } finally {
         setIsAutoFilling(false);
       }

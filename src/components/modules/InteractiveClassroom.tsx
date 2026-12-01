@@ -46,6 +46,7 @@ import {
   type AiClassroomSyncPayload,
 } from '../../utils/classroomSync';
 import { downloadBlob } from '../../utils/download';
+import { safeParseJsonResponse } from '../../utils/lk1AutofillFallback';
 import { generateWordScrambleLetters } from '../../utils/projectUtils';
 import { extractHtmlMiniAppCode } from '../../utils/prompts';
 
@@ -355,12 +356,37 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({
           }),
         });
 
-        const data = (await response.json()) as AiClassroomSyncPayload & { error?: string };
-        if (!response.ok) {
-          throw new Error(
-            data.error ||
-              'Gagal memperbarui aktivitas dari AI. Aktivitas lokal dari isian LK 1 tetap aktif digunakan.'
-          );
+        const parsed = await safeParseJsonResponse<AiClassroomSyncPayload & { error?: string }>(
+          response
+        );
+        const data = parsed.data;
+        if (!parsed.ok || !parsed.isJson || !data) {
+          const localFallback = deriveClassroomDataFromMedia(media);
+          onUpdateProject((prev) => {
+            const customCards = (prev.interactiveClassroom?.flashcards ?? []).filter(
+              (c) => c.category === 'Buatan Guru'
+            );
+            return {
+              ...prev,
+              interactiveClassroom: {
+                ...localFallback,
+                flashcards: [...localFallback.flashcards, ...customCards],
+              },
+            };
+          });
+
+          const friendlyMsg =
+            parsed.status === 429
+              ? 'Kuota server AI sedang penuh sementara. Seluruh aktivitas PID tetap diperbarui langsung secara lokal dari LK 1 Anda.'
+              : !parsed.isJson || parsed.status === 404 || parsed.status === 405
+              ? 'Mode luring/pratinjau statis aktif. Seluruh aktivitas PID telah disinkronkan secara lokal dari isian LK 1 Anda.'
+              : data?.error ||
+                'Server AI sedang tidak tersedia. Aktivitas lokal dari isian LK 1 tetap aktif digunakan.';
+
+          if (!options?.silent) {
+            onNotify(friendlyMsg, 'info');
+          }
+          return;
         }
 
         const merged = mergeAiClassroomPayload(media, data);
@@ -382,14 +408,25 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({
             'success'
           );
         }
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Gagal terhubung ke layanan AI. Aktivitas lokal dari LK 1 tetap aktif digunakan.';
+      } catch {
+        const localFallback = deriveClassroomDataFromMedia(media);
+        onUpdateProject((prev) => {
+          const customCards = (prev.interactiveClassroom?.flashcards ?? []).filter(
+            (c) => c.category === 'Buatan Guru'
+          );
+          return {
+            ...prev,
+            interactiveClassroom: {
+              ...localFallback,
+              flashcards: [...localFallback.flashcards, ...customCards],
+            },
+          };
+        });
         if (!options?.silent) {
-          setSyncError(msg);
-          onNotify(msg, 'warning');
+          onNotify(
+            'Koneksi server AI sedang tidak tersedia. Seluruh aktivitas PID tetap diperbarui secara lokal dari LK 1 Anda.',
+            'info'
+          );
         }
       } finally {
         setIsSyncingAi(false);

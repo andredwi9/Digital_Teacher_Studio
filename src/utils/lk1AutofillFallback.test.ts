@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  generateLocalLk1Autofill,
+  safeParseJsonResponse,
+} from './lk1AutofillFallback';
+
+test('safeParseJsonResponse handles non-JSON error pages like "The page could not be found" without throwing', async () => {
+  const plain404 = new Response('The page could not be found', {
+    status: 404,
+    headers: { 'Content-Type': 'text/plain' },
+  });
+  const res = await safeParseJsonResponse<{ error?: string }>(plain404);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 404);
+  assert.equal(res.isJson, false);
+  assert.equal(res.data, null);
+
+  const html502 = new Response('<!DOCTYPE html><html><body>502 Bad Gateway</body></html>', {
+    status: 502,
+    headers: { 'Content-Type': 'text/html' },
+  });
+  const resHtml = await safeParseJsonResponse<{ error?: string }>(html502);
+  assert.equal(resHtml.isJson, false);
+  assert.equal(resHtml.data, null);
+
+  const validJson = new Response(JSON.stringify({ classroomStrategy: 'Langkah 1' }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const resOk = await safeParseJsonResponse<{ classroomStrategy?: string }>(validJson);
+  assert.equal(resOk.ok, true);
+  assert.equal(resOk.isJson, true);
+  assert.equal(resOk.data?.classroomStrategy, 'Langkah 1');
+});
+
+test('generateLocalLk1Autofill produces tailored content for all 5 Bagian B fields', () => {
+  const result = generateLocalLk1Autofill({
+    title: 'Petualangan Membaca Cerita Sasak',
+    schoolLevel: 'MI',
+    grade: 3,
+    focuses: ['Literasi', 'Karakter'],
+    subjectTopic: 'Ide Pokok Cerita Rakyat',
+    learningObjective: 'Murid mampu menemukan tokoh dan pesan moral cerita sederhana.',
+    studentDifficulties: 'Murid masih bingung membedakan tokoh utama dan tokoh pendukung.',
+    mediaType: 'Cerita Bergambar Kontekstual',
+  });
+
+  assert.ok(result.classroomStrategy.includes('Petualangan Membaca Cerita Sasak'));
+  assert.ok(result.classroomStrategy.includes('MI Kelas 3'));
+  assert.ok(result.offlineAlternative.includes('kartu kata'));
+  assert.ok(result.inclusiveAdaptation.includes('tokoh utama'));
+  assert.ok(result.pelitaLobarLink.includes('PELITA LOBAR'));
+  assert.ok(result.bsanLink.includes('BSAN'));
+});
