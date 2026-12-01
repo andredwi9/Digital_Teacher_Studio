@@ -9,6 +9,7 @@ import {
   FolderPlus,
   Globe,
   Layers,
+  MonitorPlay,
   Play,
   Presentation,
   RotateCcw,
@@ -58,6 +59,13 @@ const MODULE_SHORTCUTS: Array<{
     title: 'Interactive Classroom',
     description: 'Papan tulis digital, simulasi pecahan, berhitung, bangun datar, kuis, dan pengatur waktu.',
     icon: Presentation,
+  },
+  {
+    id: 'presentation',
+    code: 'Modul 03 · Slide Interaktif',
+    title: 'Presentasi Interaktif',
+    description: 'Gabungkan LK 1 & PID menjadi slide interaktif, game edukatif kelas, LKPD siswa siap cetak luring (PDF/Word/HTML), dan ekspor presentasi luring.',
+    icon: MonitorPlay,
   },
   {
     id: 'article',

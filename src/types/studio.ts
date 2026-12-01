@@ -2,6 +2,7 @@ export type StudioModuleId =
   | 'dashboard'
   | 'media'
   | 'classroom'
+  | 'presentation'
   | 'article'
   | 'carousel'
   | 'publishing';
@@ -249,4 +250,121 @@ export interface InteractiveClassroomData {
   };
   highlightedShapeId: string | null;
   timerDefaultMinutes: number;
+}
+
+export type PresentationThemeId = 'navy-editorial' | 'bright-pid' | 'high-contrast';
+
+export type PresentationSlideType =
+  | 'cover'
+  | 'objectives'
+  | 'lesson-steps'
+  | 'visual-lab'
+  | 'flashcards'
+  | 'matching'
+  | 'wordbuilder'
+  | 'quiz'
+  | 'edu-game'
+  | 'lkpd-offline'
+  | 'miniapp'
+  | 'closing';
+
+export interface PresentationSlide {
+  id: string;
+  type: PresentationSlideType;
+  badge: string;
+  title: string;
+  subtitle: string;
+  teacherNote: string;
+}
+
+export interface EduGameChallenge {
+  id: string;
+  sourceLabel: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  hint: string;
+}
+
+export interface MemoryCardItem {
+  cardId: string;
+  pairId: string;
+  side: 'concept' | 'meaning';
+  text: string;
+}
+
+export interface StudentLkpdDocument {
+  title: string;
+  subtitle: string;
+  schoolName: string;
+  teacherName: string;
+  schoolLevel: SchoolLevel;
+  grade: GradeLevel;
+  focuses: LearningFocus[];
+  subjectTopic: string;
+  estimatedMinutes: number;
+  learningObjective: string;
+  studentInstructions: string[];
+  offlineMaterials: string;
+  inclusiveSupportNote: string;
+  warmUpPrompt: string;
+  explorationSteps: Array<{
+    number: number;
+    title: string;
+    instruction: string;
+  }>;
+  visualPracticePrompt: string | null;
+  fractionPractice?: {
+    numA: number;
+    denA: number;
+    numB: number;
+    denB: number;
+  };
+  matchingActivity: {
+    leftItems: Array<{ code: string; id: string; text: string }>;
+    rightItems: Array<{ code: string; id: string; text: string }>;
+    answerMap: Array<{ leftCode: string; rightCode: string; leftText: string; rightText: string }>;
+  };
+  wordPuzzles: Array<{
+    number: number;
+    scrambled: string;
+    hint: string;
+    answer: string;
+    letterCount: number;
+  }>;
+  quizItems: Array<{
+    number: number;
+    question: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  }>;
+  reflectionPrompts: string[];
+  bsanNote: string;
+  pelitaLobarNote: string;
+  customTeacherNote?: string;
+}
+
+export interface PresentationDeck {
+  projectId: string;
+  projectName: string;
+  teacherName: string;
+  schoolName: string;
+  mediaTitle: string;
+  schoolLevel: SchoolLevel;
+  grade: GradeLevel;
+  focuses: LearningFocus[];
+  mediaType: MediaType;
+  subjectTopic: string;
+  learningObjective: string;
+  studentDifficulties: string;
+  classroomStrategy: string;
+  offlineAlternative: string;
+  inclusiveAdaptation: string;
+  pelitaLobarLink: string;
+  bsanLink: string;
+  templateBlocks: MediaTemplateBlock[];
+  miniAppHtml: string | null;
+  classroom: InteractiveClassroomData;
+  slides: PresentationSlide[];
 }

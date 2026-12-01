@@ -7,6 +7,7 @@ import {
   Globe,
   Layers,
   Menu,
+  MonitorPlay,
   Presentation,
   WifiOff,
   X,
@@ -56,6 +57,13 @@ const NAV_ITEMS: Array<{
     icon: Presentation,
   },
   {
+    id: 'presentation',
+    shortLabel: 'Slide',
+    label: 'Presentasi Interaktif',
+    code: 'Modul 03 · Slide PID',
+    icon: MonitorPlay,
+  },
+  {
     id: 'article',
     shortLabel: 'Artikel',
     label: 'Article Studio',
@@ -64,14 +72,14 @@ const NAV_ITEMS: Array<{
   },
   {
     id: 'carousel',
-    shortLabel: 'Carousel',
+    shortLabel: 'Kartu',
     label: 'Carousel Studio',
     code: 'Modul 05 · 1080×1350',
     icon: Layers,
   },
   {
     id: 'publishing',
-    shortLabel: 'Publikasi',
+    shortLabel: 'Sites',
     label: 'Publishing Assistant',
     code: 'Modul 06 · Sites',
     icon: Globe,
@@ -350,7 +358,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Mobile Bottom Navigation (Compact <= 60px, < 15% mobile sticky cap with topbar) */}
       <nav
         aria-label="Navigasi Cepat Mobile"
-        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-6 border-t border-slate-200 bg-white lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-7 border-t border-slate-200 bg-white lg:hidden"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;

@@ -9,6 +9,7 @@ import {
   Eye,
   Link2,
   Loader2,
+  MonitorPlay,
   Plus,
   Presentation,
   RefreshCw,
@@ -34,12 +35,13 @@ import {
 import { AIWorkflowPanel } from '../shared/AIWorkflowPanel';
 import { ChildProtectionPanel } from '../shared/ChildProtectionPanel';
 
-import { deriveClassroomDataFromMedia } from '../../utils/classroomSync';
+import { deriveClassroomDataFromMedia, isClassroomOutOfSync } from '../../utils/classroomSync';
 
 interface LearningMediaStudioProps {
   project: StudioProject;
   onUpdateProject: (updater: (prev: StudioProject) => StudioProject) => void;
   onOpenClassroom?: () => void;
+  onOpenPresentation?: () => void;
   onNotify: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -67,6 +69,7 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
   project,
   onUpdateProject,
   onOpenClassroom,
+  onOpenPresentation,
   onNotify,
 }) => {
   const media = project.learningMedia;
@@ -303,6 +306,27 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
       'success'
     );
     onOpenClassroom?.();
+  };
+
+  const handleSyncAndOpenPresentation = () => {
+    if (isClassroomOutOfSync(media, project.interactiveClassroom)) {
+      const derived = deriveClassroomDataFromMedia(media);
+      const customCards = (project.interactiveClassroom?.flashcards ?? []).filter((c) =>
+        c.id.startsWith('fc-custom-')
+      );
+      onUpdateProject((prev) => ({
+        ...prev,
+        interactiveClassroom: {
+          ...derived,
+          flashcards: [...derived.flashcards, ...customCards],
+        },
+      }));
+    }
+    onNotify(
+      'Presentasi Interaktif disiapkan dari gabungan LK 1 dan Interactive Classroom.',
+      'success'
+    );
+    onOpenPresentation?.();
   };
 
   const handleAddTemplateBlock = () => {
@@ -845,10 +869,20 @@ ${media.templateBlocks
                 <button
                   type="button"
                   onClick={handleSyncAndOpenClassroom}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-[#102C58] hover:bg-slate-50"
+                >
+                  <Presentation className="h-4 w-4 text-[#2563EB]" />
+                  Buka Interactive Classroom (PID)
+                </button>
+              )}
+              {onOpenPresentation && (
+                <button
+                  type="button"
+                  onClick={handleSyncAndOpenPresentation}
                   className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#102C58] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0C2245]"
                 >
-                  <Presentation className="h-4 w-4" />
-                  Buka Interactive Classroom (PID)
+                  <MonitorPlay className="h-4 w-4 text-[#F5B82E]" />
+                  Buat Presentasi Interaktif
                 </button>
               )}
               <button

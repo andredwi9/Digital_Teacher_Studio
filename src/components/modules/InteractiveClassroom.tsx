@@ -14,6 +14,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  MonitorPlay,
   PenTool,
   PieChart,
   Play,
@@ -59,6 +60,7 @@ interface InteractiveClassroomProps {
   project?: StudioProject | null;
   onUpdateProject?: (updater: (prev: StudioProject) => StudioProject) => void;
   onOpenMediaStudio?: () => void;
+  onOpenPresentation?: () => void;
   onNotify: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -119,6 +121,7 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({
   project = null,
   onUpdateProject,
   onOpenMediaStudio,
+  onOpenPresentation,
   onNotify,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -361,10 +364,18 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({
         }
 
         const merged = mergeAiClassroomPayload(media, data);
-        onUpdateProject((prev) => ({
-          ...prev,
-          interactiveClassroom: merged,
-        }));
+        onUpdateProject((prev) => {
+          const customCards = (prev.interactiveClassroom?.flashcards ?? []).filter(
+            (c) => c.category === 'Buatan Guru'
+          );
+          return {
+            ...prev,
+            interactiveClassroom: {
+              ...merged,
+              flashcards: [...merged.flashcards, ...customCards],
+            },
+          };
+        });
         if (!options?.silent) {
           onNotify(
             'Seluruh aktivitas Interactive Classroom berhasil diperbarui sesuai isian Learning Media Studio (LK 1).',
@@ -387,9 +398,10 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({
     [media, onNotify, onUpdateProject, project]
   );
 
-  // Auto-enrich Interactive Classroom with AI once per LK 1 signature when opening PID
+  // Auto-enrich Interactive Classroom with AI once per LK 1 signature for teacher-authored projects
   useEffect(() => {
     if (!project || !media || !onUpdateProject) return;
+    if (project.isSampleIllustrative) return;
     if (!hasSubstantiveLk1Content(media)) return;
     if (classroomData.syncSource === 'lk1-ai') return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -797,6 +809,16 @@ export const InteractiveClassroom: React.FC<InteractiveClassroomProps> = ({
                   <RefreshCw className="h-3.5 w-3.5" />
                 )}
                 Perbarui Aktivitas dari LK 1 (AI)
+              </button>
+            )}
+            {onOpenPresentation && (
+              <button
+                type="button"
+                onClick={onOpenPresentation}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#102C58] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0C2245] whitespace-nowrap"
+              >
+                <MonitorPlay className="h-3.5 w-3.5 text-[#F5B82E]" />
+                Buka Presentasi Interaktif
               </button>
             )}
             {onOpenMediaStudio && (

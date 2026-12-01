@@ -1,10 +1,11 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { AppShell } from './components/layout/AppShell';
 import { ArticleStudio } from './components/modules/ArticleStudio';
 import { CarouselStudio } from './components/modules/CarouselStudio';
 import { InteractiveClassroom } from './components/modules/InteractiveClassroom';
+import { InteractivePresentationStudio } from './components/modules/InteractivePresentationStudio';
 import { LearningMediaStudio } from './components/modules/LearningMediaStudio';
 import { PublishingAssistant } from './components/modules/PublishingAssistant';
 import { ToastNotice, type ToastMessage } from './components/shared/ToastNotice';
@@ -18,6 +19,10 @@ export default function App() {
   const [newProjSchool, setNewProjSchool] = useState('');
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [store.activeModule]);
 
   const notify = useCallback((text: string, type: ToastMessage['type'] = 'info') => {
     if (toastTimerRef.current) {
@@ -86,6 +91,7 @@ export default function App() {
           project={store.activeProject}
           onUpdateProject={store.updateActiveProject}
           onOpenMediaStudio={() => store.navigateModule('media')}
+          onOpenPresentation={() => store.navigateModule('presentation')}
           onNotify={notify}
         />
       );
@@ -126,6 +132,18 @@ export default function App() {
         <LearningMediaStudio
           project={store.activeProject}
           onUpdateProject={store.updateActiveProject}
+          onOpenClassroom={() => store.navigateModule('classroom')}
+          onOpenPresentation={() => store.navigateModule('presentation')}
+          onNotify={notify}
+        />
+      );
+    }
+
+    if (store.activeModule === 'presentation') {
+      return (
+        <InteractivePresentationStudio
+          project={store.activeProject}
+          onOpenMediaStudio={() => store.navigateModule('media')}
           onOpenClassroom={() => store.navigateModule('classroom')}
           onNotify={notify}
         />
