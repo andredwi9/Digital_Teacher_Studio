@@ -38,6 +38,8 @@ import { ChildProtectionPanel } from '../shared/ChildProtectionPanel';
 import { deriveClassroomDataFromMedia, isClassroomOutOfSync } from '../../utils/classroomSync';
 import {
   generateLocalLk1Autofill,
+  generateLocalTemplateBlocks,
+  isDefaultOrEmptyTemplateBlocks,
   safeParseJsonResponse,
 } from '../../utils/lk1AutofillFallback';
 
@@ -88,6 +90,12 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
   const lastAutoKeyRef = useRef<string>('');
   const mediaRef = useRef(media);
   mediaRef.current = media;
+
+  // Template Editor Auto-fill state
+  const [templateAutoFillEnabled, setTemplateAutoFillEnabled] = useState(true);
+  const [isTemplateFilling, setIsTemplateFilling] = useState(false);
+  const [templateFillInfo, setTemplateFillInfo] = useState<string | null>(null);
+  const lastTemplateAutoKeyRef = useRef<string>('');
 
   // Mini App Prompt mode & sandbox preview state
   const [promptMode, setPromptMode] = useState<MediaPromptMode>('mini-app-canvas');
@@ -168,7 +176,13 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
         }
 
         const mergedMedia = { ...latest, ...patch };
-        patch.rtcfPrompt = buildRtcfMediaPrompt(mergedMedia, promptMode);
+        if (isDefaultOrEmptyTemplateBlocks(latest.templateBlocks)) {
+          patch.templateBlocks = generateLocalTemplateBlocks(mergedMedia);
+        }
+        patch.rtcfPrompt = buildRtcfMediaPrompt(
+          { ...mergedMedia, ...(patch.templateBlocks ? { templateBlocks: patch.templateBlocks } : {}) },
+          promptMode
+        );
         updateMedia(patch);
 
         if (source === 'ai') {
@@ -308,6 +322,186 @@ export const LearningMediaStudio: React.FC<LearningMediaStudioProps> = ({
     media.title,
     project.id,
     runLk1AiAutofill,
+  ]);
+
+  const runTemplateAutofill = useCallback(
+    async (options?: {
+      overwriteExisting?: boolean;
+      silent?: boolean;
+      templateNameOverride?: LearningMediaData['templateName'];
+    }) => {
+      const current = mediaRef.current;
+      const effectiveTemplate = options?.templateNameOverride ?? current.templateName;
+      const hasCoreInput =
+        current.title.trim().length >= 3 ||
+        current.subjectTopic.trim().length >= 3 ||
+        current.learningObjective.trim().length >= 5;
+
+      if (!hasCoreInput) {
+        if (!options?.silent) {
+          onNotify(
+            'Isi minimal Judul Media, Topik Materi, atau Tujuan Pembelajaran di LK 1 terlebih dahulu.',
+            'warning'
+          );
+        }
+        return;
+      }
+
+      const overwrite = options?.overwriteExisting ?? true;
+      if (!overwrite && !isDefaultOrEmptyTemplateBlocks(current.templateBlocks)) {
+        return;
+      }
+
+      setIsTemplateFilling(true);
+
+      const applyBlocks = (
+        blocks: LearningMediaData['templateBlocks'],
+        source: 'ai' | 'local',
+        fallbackReason?: string
+      ) => {
+        const latest = mediaRef.current;
+        const nextMedia: LearningMediaData = {
+          ...latest,
+          templateName: effectiveTemplate,
+          templateBlocks: blocks,
+        };
+        const derivedClassroom = deriveClassroomDataFromMedia(nextMedia);
+        const customCards = (project.interactiveClassroom?.flashcards ?? []).filter((c) =>
+          c.id.startsWith('fc-custom-')
+        );
+
+        onUpdateProject((prev) => ({
+          ...prev,
+          learningMedia: {
+            ...prev.learningMedia,
+            templateName: effectiveTemplate,
+            templateBlocks: blocks,
+          },
+          interactiveClassroom: {
+            ...derivedClassroom,
+            flashcards: [...derivedClassroom.flashcards, ...customCards],
+          },
+        }));
+
+        if (source === 'ai') {
+          setTemplateFillInfo(
+            `4 bagian template "${effectiveTemplate}" diisi otomatis oleh AI dari LK 1 dan otomatis tersinkron ke Presentasi, Game Edukatif, serta LKPD Luring.`
+          );
+          if (!options?.silent) {
+            onNotify(
+              `Editor Template Media ("${effectiveTemplate}") berhasil diisi otomatis dengan AI dan disinkronkan.`,
+              'success'
+            );
+          }
+        } else {
+          setTemplateFillInfo(
+            fallbackReason
+              ? `${fallbackReason} 4 bagian template "${effectiveTemplate}" disusun otomatis dari LK 1 (mode cerdas luring) dan bebas disunting.`
+              : `4 bagian template "${effectiveTemplate}" terisi otomatis dari LK 1 dan otomatis tersinkron ke Presentasi, Game Edukatif, serta LKPD Luring.`
+          );
+          if (!options?.silent) {
+            onNotify(
+              `Editor Template Media ("${effectiveTemplate}") berhasil diisi otomatis dari LK 1 dan siap disunting.`,
+              'success'
+            );
+          }
+        }
+      };
+
+      try {
+        const targetMedia = { ...current, templateName: effectiveTemplate };
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          applyBlocks(
+            generateLocalTemplateBlocks(targetMedia),
+            'local',
+            'Perangkat sedang dalam mode luring.'
+          );
+          return;
+        }
+
+        const response = await fetch('/api/template-autofill', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: current.title,
+            schoolLevel: current.schoolLevel,
+            grade: current.grade,
+            focuses: current.focuses,
+            subjectTopic: current.subjectTopic,
+            learningObjective: current.learningObjective,
+            studentDifficulties: current.studentDifficulties,
+            mediaType: current.mediaType,
+            templateName: effectiveTemplate,
+            classroomStrategy: current.classroomStrategy,
+            offlineAlternative: current.offlineAlternative,
+            inclusiveAdaptation: current.inclusiveAdaptation,
+            pelitaLobarLink: current.pelitaLobarLink,
+            bsanLink: current.bsanLink,
+          }),
+        });
+
+        const parsed = await safeParseJsonResponse<{
+          blocks?: LearningMediaData['templateBlocks'];
+          error?: string;
+        }>(response);
+
+        if (
+          parsed.ok &&
+          parsed.isJson &&
+          Array.isArray(parsed.data?.blocks) &&
+          parsed.data.blocks.length > 0
+        ) {
+          applyBlocks(parsed.data.blocks, 'ai');
+          return;
+        }
+
+        const reason =
+          parsed.status === 429
+            ? 'Kuota server AI sedang padat sementara.'
+            : !parsed.isJson || parsed.status === 404 || parsed.status === 405
+            ? 'Mode cerdas luring aktif.'
+            : 'Mode cerdas luring otomatis digunakan.';
+        applyBlocks(generateLocalTemplateBlocks(targetMedia), 'local', reason);
+      } catch {
+        applyBlocks(
+          generateLocalTemplateBlocks({ ...current, templateName: effectiveTemplate }),
+          'local',
+          'Koneksi ke server AI sedang tidak tersedia.'
+        );
+      } finally {
+        setIsTemplateFilling(false);
+      }
+    },
+    [onNotify, onUpdateProject, project.interactiveClassroom?.flashcards]
+  );
+
+  // Automatically populate Editor Template Media when opening Tab 3 if blocks are still default/empty
+  useEffect(() => {
+    if (activeTab !== 'template' || !templateAutoFillEnabled || isTemplateFilling) return;
+    if (!isDefaultOrEmptyTemplateBlocks(media.templateBlocks)) return;
+
+    const hasCoreInput =
+      media.title.trim().length >= 3 ||
+      media.subjectTopic.trim().length >= 3 ||
+      media.learningObjective.trim().length >= 5;
+    if (!hasCoreInput) return;
+
+    const sig = `${project.id}|${media.title}|${media.subjectTopic}|${media.templateName}`;
+    if (lastTemplateAutoKeyRef.current === sig) return;
+    lastTemplateAutoKeyRef.current = sig;
+
+    void runTemplateAutofill({ overwriteExisting: false, silent: true });
+  }, [
+    activeTab,
+    isTemplateFilling,
+    media.learningObjective,
+    media.subjectTopic,
+    media.templateBlocks,
+    media.templateName,
+    media.title,
+    project.id,
+    runTemplateAutofill,
+    templateAutoFillEnabled,
   ]);
 
   const handleGeneratePrompt = (modeOverride?: MediaPromptMode) => {
@@ -1134,28 +1328,40 @@ ${media.templateBlocks
       {/* Tab 3: Template-based Media Editor */}
       {activeTab === 'template' && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 className="text-base font-bold text-[#102C58]">Editor Media Berbasis Template</h2>
               <p className="text-sm text-slate-600">
-                Susun alur layar presentasi/lembar aktivitas kelas agar siap ditampilkan di PID atau dicetak luring.
+                Terisi otomatis dari Formulir LK 1 dan bebas disunting. Perubahan di sini langsung memperbarui <strong>Presentasi Interaktif</strong>, <strong>Game Edukatif</strong>, dan <strong>LKPD Luring</strong>.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="Pilih jenis template media"
                 value={media.templateName}
-                onChange={(e) =>
-                  updateMedia({
-                    templateName: e.target.value as LearningMediaData['templateName'],
-                  })
-                }
+                onChange={(e) => {
+                  const nextTemplate = e.target.value as LearningMediaData['templateName'];
+                  updateMedia({ templateName: nextTemplate });
+                }}
                 className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
               >
                 <option value="Aktivitas Terbimbing">Template: Aktivitas Terbimbing</option>
                 <option value="Eksplorasi PID">Template: Eksplorasi PID</option>
                 <option value="Kartu Belajar">Template: Kartu Belajar</option>
               </select>
+              <button
+                type="button"
+                disabled={isTemplateFilling}
+                onClick={() => void runTemplateAutofill({ overwriteExisting: true, silent: false })}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#102C58] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0C2245] disabled:opacity-60"
+              >
+                {isTemplateFilling ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#F5B82E]" />
+                ) : (
+                  <Wand2 className="h-4 w-4 text-[#F5B82E]" />
+                )}
+                {isTemplateFilling ? 'Menyusun Template…' : 'Isi Otomatis Template dari LK 1'}
+              </button>
               <button
                 type="button"
                 onClick={() => setPreviewTemplate((v) => !v)}
@@ -1174,6 +1380,42 @@ ${media.templateBlocks
               </button>
             </div>
           </div>
+
+          <div className="flex flex-col gap-2 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#102C58]">
+              <input
+                type="checkbox"
+                checked={templateAutoFillEnabled}
+                onChange={(e) => setTemplateAutoFillEnabled(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#2563EB]"
+              />
+              <span>
+                Isi otomatis blok template dari isian LK 1 saat masih kosong (dapat diubah kapan saja)
+              </span>
+            </label>
+            <button
+              type="button"
+              disabled={isTemplateFilling}
+              onClick={() =>
+                void runTemplateAutofill({
+                  overwriteExisting: true,
+                  silent: false,
+                  templateNameOverride: media.templateName,
+                })
+              }
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:underline disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Sesuaikan Ulang ke Format &ldquo;{media.templateName}&rdquo;
+            </button>
+          </div>
+
+          {templateFillInfo && (
+            <div className="flex items-start gap-2 rounded-lg border border-green-200 bg-green-50/70 px-3.5 py-2.5 text-xs text-green-900">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]" />
+              <p>{templateFillInfo}</p>
+            </div>
+          )}
 
           {previewTemplate ? (
             <div className="space-y-4">

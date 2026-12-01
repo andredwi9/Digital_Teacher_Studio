@@ -319,8 +319,11 @@ export function deriveClassroomDataFromMedia(media: LearningMediaData): Interact
     },
   ];
 
-  media.templateBlocks
-    .filter((b) => b.heading.trim() || b.body.trim())
+  const substantiveBlocks = media.templateBlocks.filter(
+    (b) => b.body.trim().length > 0 || (b.heading.trim().length > 0 && b.teacherNote.trim().length > 0)
+  );
+
+  substantiveBlocks
     .slice(0, 3)
     .forEach((blk, idx) => {
       flashcards.push({
@@ -341,6 +344,7 @@ export function deriveClassroomDataFromMedia(media: LearningMediaData): Interact
   }
 
   // 2. Matching Pairs derived from LK 1 (5 pairs)
+  const firstSubstantiveBlock = substantiveBlocks[0];
   const matchingPairs: MatchingPairItem[] = [
     {
       id: 'lk1-m1',
@@ -364,11 +368,11 @@ export function deriveClassroomDataFromMedia(media: LearningMediaData): Interact
     },
     {
       id: 'lk1-m5',
-      left: media.templateBlocks[0]?.heading.trim()
-        ? truncate(media.templateBlocks[0].heading, 42)
+      left: firstSubstantiveBlock?.heading.trim()
+        ? truncate(firstSubstantiveBlock.heading, 42)
         : `Fokus ${focusLabel}`,
-      right: media.templateBlocks[0]?.body.trim()
-        ? truncate(media.templateBlocks[0].body, 88)
+      right: firstSubstantiveBlock?.body.trim()
+        ? truncate(firstSubstantiveBlock.body, 88)
         : truncate(media.bsanLink || media.pelitaLobarLink || difficulty, 88),
     },
   ];

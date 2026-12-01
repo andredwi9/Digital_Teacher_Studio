@@ -91,6 +91,34 @@ export function buildEduGameChallenges(deck: PresentationDeck): EduGameChallenge
     });
   }
 
+  // 4. Pull challenges from substantive LK 1 template blocks (so Editor Template Media directly fuels the game!)
+  const substantiveBlocks = deck.templateBlocks.filter(
+    (b) => b.heading.trim().length > 0 && b.body.trim().length > 0
+  );
+  if (substantiveBlocks.length >= 2) {
+    substantiveBlocks.slice(0, 2).forEach((blk, idx) => {
+      const otherBodies = substantiveBlocks
+        .filter((other) => other.id !== blk.id)
+        .map((other) => other.body.trim().slice(0, 110));
+      const distractorPool = [
+        ...otherBodies,
+        'Melewati langkah diskusi dan langsung menutup buku tanpa refleksi',
+        'Menghafal jawaban tanpa mengamati contoh konkret di kelas',
+      ].slice(0, 2);
+      const correctText = blk.body.trim().slice(0, 110);
+      const ordered = deterministicShuffle([correctText, ...distractorPool], idx + 7);
+      const correctIndex = ordered.indexOf(correctText);
+      challenges.push({
+        id: `game-tpl-${idx + 1}`,
+        sourceLabel: `Alur LK 1 · ${blk.section || `Tahap ${idx + 1}`}`,
+        prompt: `Pada tahap "${blk.heading.trim()}" untuk materi ${deck.subjectTopic}, aktivitas apa yang kita lakukan?`,
+        options: ordered,
+        correctIndex: correctIndex >= 0 ? correctIndex : 0,
+        hint: blk.teacherNote.trim() || blk.body.trim(),
+      });
+    });
+  }
+
   if (challenges.length === 0) {
     challenges.push({
       id: 'game-fallback-1',
@@ -150,14 +178,26 @@ export function buildStudentLkpdFromDeck(
   customTeacherNote?: string
 ): StudentLkpdDocument {
   const { classroom } = deck;
-  const isNumeracy =
-    deck.focuses.includes('Numerasi') ||
-    classroom.recommendedTool === 'fractions' ||
-    classroom.recommendedTool === 'counting';
+  const combinedLk1Text = `${deck.mediaTitle} ${deck.subjectTopic} ${deck.learningObjective}`.toLowerCase();
+  const mentionsFraction = /pecahan|pembilang|penyebut|\d+\s*\/\s*\d+|separuh|setengah|seperempat/.test(
+    combinedLk1Text
+  );
+  const mentionsCountingOrShapesOnly =
+    !mentionsFraction &&
+    /bangun datar|segitiga|persegi|lingkaran|perkalian|penjumlahan|pengurangan|berhitung/.test(
+      combinedLk1Text
+    );
+  const useFractionPractice =
+    mentionsFraction ||
+    (deck.focuses.includes('Numerasi') && !mentionsCountingOrShapesOnly && classroom.recommendedTool === 'fractions');
+
+  const substantiveBlocks = deck.templateBlocks.filter(
+    (b) => b.body.trim().length > 0 || (b.heading.trim().length > 0 && b.teacherNote.trim().length > 0)
+  );
 
   const explorationSteps =
-    deck.templateBlocks.length > 0
-      ? deck.templateBlocks.slice(0, 4).map((b, idx) => ({
+    substantiveBlocks.length > 0
+      ? substantiveBlocks.slice(0, 4).map((b, idx) => ({
           number: idx + 1,
           title: b.heading.trim() || b.section.trim() || `Langkah ${idx + 1}`,
           instruction:
@@ -263,10 +303,13 @@ export function buildStudentLkpdFromDeck(
       'Huruf dibuat jelas dan berjarak lega. Murid dapat menjawab dengan tulisan singkat, gambar, atau menjelaskan lisan kepada guru.',
     warmUpPrompt: classroom.whiteboardPrompt,
     explorationSteps,
-    visualPracticePrompt: isNumeracy
+    visualPracticePrompt: useFractionPractice
       ? `${classroom.fractionPreset.storyContext} Warnai bagian kotak di bawah ini sesuai pecahan ${classroom.fractionPreset.numA}/${classroom.fractionPreset.denA} dan ${classroom.fractionPreset.numB}/${classroom.fractionPreset.denB}, lalu lingkari tanda perbandingan (<, =, atau >).`
       : null,
-    fractionPractice: isNumeracy
+    literacyVisualPrompt: useFractionPractice
+      ? null
+      : `Gambarkan peta konsep, sketsa cerita, atau contoh benda nyata yang kamu amati tentang "${deck.subjectTopic}" pada kotak di bawah ini, lalu tuliskan 1 kalimat penjelasannya.`,
+    fractionPractice: useFractionPractice
       ? {
           numA: classroom.fractionPreset.numA,
           denA: classroom.fractionPreset.denA,
@@ -335,6 +378,11 @@ export function exportLkpdPrintableHtml(
             </td>
           </tr>
         </table>
+      </div>`
+    : lkpd.literacyVisualPrompt
+    ? `<div class="fraction-box">
+        <p style="margin:0 0 8px;font-size:13px;"><strong>Kotak Gambar / Peta Konsep Luring:</strong> ${escapeHtml(lkpd.literacyVisualPrompt)}</p>
+        <div style="border:1.5px dashed #102C58;border-radius:8px;height:110px;background:#ffffff;margin-top:6px;">&nbsp;</div>
       </div>`
     : '';
 
@@ -730,6 +778,12 @@ export function exportLkpdPdfBlob(
     doc.text('<  =  >', margin + 82, y + 6);
     drawEmptyBar(margin + 104, denB);
     y += 13;
+  } else if (lkpd.literacyVisualPrompt) {
+    ensureSpace(34);
+    addWrappedText(`Kotak Gambar / Peta Konsep Luring: ${lkpd.literacyVisualPrompt}`, 9, true);
+    doc.setDrawColor(16, 44, 88);
+    doc.rect(margin + 2, y, contentWidth - 4, 24);
+    y += 28;
   }
 
   // Activity 3: Matching

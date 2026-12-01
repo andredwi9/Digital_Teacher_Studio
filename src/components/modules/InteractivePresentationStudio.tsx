@@ -144,6 +144,7 @@ export const InteractivePresentationStudio: React.FC<InteractivePresentationStud
   // Reset interactive deck sub-states when project or LK 1 / PID data changes
   const deckKey = `${deck.projectId}|${deck.classroom.syncedFromSignature}|${deck.classroom.syncSource}|${deck.classroom.flashcards.length}`;
   useEffect(() => {
+    setCompletedStepIds([]);
     setCardIdx(0);
     setCardFlipped(false);
     setSelectedLeft(null);
@@ -1463,12 +1464,12 @@ export const InteractivePresentationStudio: React.FC<InteractivePresentationStud
 
           {/* SLIDE TYPE 9: EDUCATIONAL GAME (PETUALANGAN TANGGA PINTAR & KARTU MEMORI) */}
           {currentSlide.type === 'edu-game' && (
-            <EduGameSlide deck={deck} slide={currentSlide} />
+            <EduGameSlide key={deckKey} deck={deck} slide={currentSlide} />
           )}
 
           {/* SLIDE TYPE 10: OFFLINE STUDENT LKPD (PDF / WORD / HTML) */}
           {currentSlide.type === 'lkpd-offline' && (
-            <OfflineLkpdSlide deck={deck} slide={currentSlide} onNotify={onNotify} />
+            <OfflineLkpdSlide key={deckKey} deck={deck} slide={currentSlide} onNotify={onNotify} />
           )}
 
           {/* SLIDE TYPE 11: EMBEDDED MINI APP FROM LK 1 */}

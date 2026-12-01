@@ -228,13 +228,17 @@ export const OfflineLkpdSlide: React.FC<OfflineLkpdSlideProps> = ({
                     </li>
                   ))}
                 </ol>
-                {lkpd.fractionPractice && (
+                {lkpd.fractionPractice ? (
                   <p className="mt-1.5 rounded bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#2563EB]">
                     + Kotak arsiran visual pecahan {lkpd.fractionPractice.numA}/
                     {lkpd.fractionPractice.denA} dan {lkpd.fractionPractice.numB}/
                     {lkpd.fractionPractice.denB} siap diwarnai dengan pensil warna.
                   </p>
-                )}
+                ) : lkpd.literacyVisualPrompt ? (
+                  <p className="mt-1.5 rounded bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#2563EB]">
+                    + Kotak Gambar / Peta Konsep Luring: {lkpd.literacyVisualPrompt}
+                  </p>
+                ) : null}
               </div>
             </div>
           </div>

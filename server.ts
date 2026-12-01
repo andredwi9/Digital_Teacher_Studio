@@ -46,6 +46,7 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Pr
         msg.includes('API_KEY_INVALID') ||
         msg.includes('PERMISSION_DENIED') ||
         msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('429') ||
         msg.includes('NOT_FOUND');
       if (isAuthOrQuota || attempt >= maxAttempts) {
         throw err;
@@ -54,6 +55,86 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Pr
     }
   }
   throw lastError;
+}
+
+const GEMINI_TEXT_MODEL_CHAIN: Array<{
+  model: string;
+  thinkingLevel: ThinkingLevel;
+}> = [
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+];
+
+async function generateJsonWithModelFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: string;
+    systemInstruction?: string;
+    responseSchema: Record<string, unknown>;
+  }
+) {
+  let lastError: unknown;
+  for (let i = 0; i < GEMINI_TEXT_MODEL_CHAIN.length; i++) {
+    const candidate = GEMINI_TEXT_MODEL_CHAIN[i];
+    try {
+      return await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: candidate.model,
+          contents: params.contents,
+          config: {
+            ...(params.systemInstruction
+              ? { systemInstruction: params.systemInstruction }
+              : {}),
+            thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+            responseMimeType: 'application/json',
+            responseSchema: params.responseSchema,
+          },
+        })
+      );
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isQuotaExceeded =
+        msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429');
+      const hasNextModel = i < GEMINI_TEXT_MODEL_CHAIN.length - 1;
+      if (isQuotaExceeded && hasNextModel) {
+        console.warn(
+          `[Gemini] Quota reached on ${candidate.model}; retrying with ${GEMINI_TEXT_MODEL_CHAIN[i + 1].model}.`
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
+function handleGeminiRouteError(
+  route: string,
+  err: unknown,
+  res: express.Response,
+  defaultMessage: string
+) {
+  const message = err instanceof Error ? err.message : defaultMessage;
+  const isAuth =
+    message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED');
+  const isQuota =
+    message.includes('RESOURCE_EXHAUSTED') || message.includes('429');
+  const status = isAuth ? 403 : isQuota ? 429 : 500;
+
+  if (isQuota) {
+    console.warn(`[${route}] Gemini quota reached (429 RESOURCE_EXHAUSTED).`);
+  } else {
+    console.error(`[${route}] Error:`, message);
+  }
+
+  return res.status(status).json({
+    error: isAuth
+      ? 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa panel Settings > Secrets.'
+      : isQuota
+      ? 'Kuota harian gratis Gemini API sedang penuh. Anda dapat mengganti kunci API berbayar di Settings > Secrets, atau tetap melanjutkan dengan mode cerdas luring.'
+      : defaultMessage,
+  });
 }
 
 interface Lk1AutofillRequest {
@@ -125,48 +206,41 @@ async function startServer() {
         `- Kesulitan Belajar Murid: ${studentDifficulties || '(Belum diisi)'}`,
       ].join('\n');
 
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                classroomStrategy: {
-                  type: Type.STRING,
-                  description: 'Strategi penggunaan media di kelas termasuk pemanfaatan PID.',
-                },
-                offlineAlternative: {
-                  type: Type.STRING,
-                  description: 'Alternatif pembelajaran luring tanpa internet/listrik.',
-                },
-                inclusiveAdaptation: {
-                  type: Type.STRING,
-                  description: 'Penyesuaian pembelajaran inklusif untuk keragaman murid.',
-                },
-                pelitaLobarLink: {
-                  type: Type.STRING,
-                  description: 'Kaitan dengan program PELITA LOBAR Kabupaten Lombok Barat.',
-                },
-                bsanLink: {
-                  type: Type.STRING,
-                  description: 'Kaitan dengan prinsip BSAN (Belajar Aman dan Nyaman).',
-                },
-              },
-              required: [
-                'classroomStrategy',
-                'offlineAlternative',
-                'inclusiveAdaptation',
-                'pelitaLobarLink',
-                'bsanLink',
-              ],
+      const response = await generateJsonWithModelFallback(ai, {
+        contents: prompt,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            classroomStrategy: {
+              type: Type.STRING,
+              description: 'Strategi penggunaan media di kelas termasuk pemanfaatan PID.',
+            },
+            offlineAlternative: {
+              type: Type.STRING,
+              description: 'Alternatif pembelajaran luring tanpa internet/listrik.',
+            },
+            inclusiveAdaptation: {
+              type: Type.STRING,
+              description: 'Penyesuaian pembelajaran inklusif untuk keragaman murid.',
+            },
+            pelitaLobarLink: {
+              type: Type.STRING,
+              description: 'Kaitan dengan program PELITA LOBAR Kabupaten Lombok Barat.',
+            },
+            bsanLink: {
+              type: Type.STRING,
+              description: 'Kaitan dengan prinsip BSAN (Belajar Aman dan Nyaman).',
             },
           },
-        })
-      );
+          required: [
+            'classroomStrategy',
+            'offlineAlternative',
+            'inclusiveAdaptation',
+            'pelitaLobarLink',
+            'bsanLink',
+          ],
+        },
+      });
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
@@ -191,22 +265,12 @@ async function startServer() {
         bsanLink: String(parsed.bsanLink ?? '').trim(),
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Terjadi kesalahan saat menghubungi Gemini AI.';
-      console.error('[/api/lk1-autofill] Error:', message);
-      const status =
-        message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')
-          ? 403
-          : message.includes('RESOURCE_EXHAUSTED')
-          ? 429
-          : 500;
-      return res.status(status).json({
-        error:
-          status === 403
-            ? 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa panel Settings > Secrets.'
-            : status === 429
-            ? 'Batas kuota permintaan AI sedang penuh. Tunggu sebentar lalu coba lagi.'
-            : 'Gagal menyusun rekomendasi otomatis dari AI. Silakan coba beberapa saat lagi atau isi secara manual.',
-      });
+      return handleGeminiRouteError(
+        '/api/lk1-autofill',
+        err,
+        res,
+        'Gagal menyusun rekomendasi otomatis dari AI. Silakan coba beberapa saat lagi atau isi secara manual.'
+      );
     }
   });
 
@@ -287,83 +351,76 @@ async function startServer() {
         .filter(Boolean)
         .join('\n');
 
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                whiteboardPrompt: { type: Type.STRING },
-                countingContext: { type: Type.STRING },
-                fractionContext: { type: Type.STRING },
-                flashcards: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      front: { type: Type.STRING },
-                      back: { type: Type.STRING },
-                      category: { type: Type.STRING },
-                    },
-                    required: ['front', 'back', 'category'],
-                  },
+      const response = await generateJsonWithModelFallback(ai, {
+        contents: prompt,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            whiteboardPrompt: { type: Type.STRING },
+            countingContext: { type: Type.STRING },
+            fractionContext: { type: Type.STRING },
+            flashcards: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  front: { type: Type.STRING },
+                  back: { type: Type.STRING },
+                  category: { type: Type.STRING },
                 },
-                matchingPairs: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      left: { type: Type.STRING },
-                      right: { type: Type.STRING },
-                    },
-                    required: ['left', 'right'],
-                  },
-                },
-                wordBuilderItems: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      word: { type: Type.STRING },
-                      hint: { type: Type.STRING },
-                    },
-                    required: ['word', 'hint'],
-                  },
-                },
-                quizQuestions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      question: { type: Type.STRING },
-                      options: {
-                        type: Type.ARRAY,
-                        items: { type: Type.STRING },
-                      },
-                      correctIndex: { type: Type.INTEGER },
-                      explanation: { type: Type.STRING },
-                    },
-                    required: ['question', 'options', 'correctIndex', 'explanation'],
-                  },
-                },
+                required: ['front', 'back', 'category'],
               },
-              required: [
-                'whiteboardPrompt',
-                'countingContext',
-                'fractionContext',
-                'flashcards',
-                'matchingPairs',
-                'wordBuilderItems',
-                'quizQuestions',
-              ],
+            },
+            matchingPairs: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  left: { type: Type.STRING },
+                  right: { type: Type.STRING },
+                },
+                required: ['left', 'right'],
+              },
+            },
+            wordBuilderItems: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  word: { type: Type.STRING },
+                  hint: { type: Type.STRING },
+                },
+                required: ['word', 'hint'],
+              },
+            },
+            quizQuestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['question', 'options', 'correctIndex', 'explanation'],
+              },
             },
           },
-        })
-      );
+          required: [
+            'whiteboardPrompt',
+            'countingContext',
+            'fractionContext',
+            'flashcards',
+            'matchingPairs',
+            'wordBuilderItems',
+            'quizQuestions',
+          ],
+        },
+      });
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
@@ -375,23 +432,254 @@ async function startServer() {
       const parsed = parseJsonResponse<Record<string, unknown>>(rawText);
       return res.json(parsed);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Terjadi kesalahan saat menyinkronkan aktivitas kelas dengan AI.';
-      console.error('[/api/classroom-sync] Error:', message);
-      const status =
-        message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')
-          ? 403
-          : message.includes('RESOURCE_EXHAUSTED')
-          ? 429
-          : 500;
-      return res.status(status).json({
-        error:
-          status === 403
-            ? 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa panel Settings > Secrets.'
-            : status === 429
-            ? 'Batas kuota permintaan AI sedang penuh. Tunggu sebentar lalu coba lagi.'
-            : 'Gagal memperbarui aktivitas Interactive Classroom dengan AI. Aktivitas lokal dari LK 1 tetap aktif digunakan.',
+      return handleGeminiRouteError(
+        '/api/classroom-sync',
+        err,
+        res,
+        'Gagal memperbarui aktivitas Interactive Classroom dengan AI. Aktivitas lokal dari LK 1 tetap aktif digunakan.'
+      );
+    }
+  });
+
+  app.post('/api/template-autofill', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Lk1AutofillRequest & {
+        templateName?: string;
+        classroomStrategy?: string;
+        offlineAlternative?: string;
+        inclusiveAdaptation?: string;
+        pelitaLobarLink?: string;
+        bsanLink?: string;
+      };
+
+      const title = String(body.title ?? '').trim();
+      const subjectTopic = String(body.subjectTopic ?? '').trim();
+      const learningObjective = String(body.learningObjective ?? '').trim();
+      const studentDifficulties = String(body.studentDifficulties ?? '').trim();
+      const schoolLevel = String(body.schoolLevel ?? 'SD').trim();
+      const grade = Number(body.grade) || 4;
+      const focuses =
+        Array.isArray(body.focuses) && body.focuses.length > 0
+          ? body.focuses.map(String).join(', ')
+          : 'Literasi, Numerasi';
+      const mediaType = String(body.mediaType ?? 'Slide Interaktif PID').trim();
+      const templateName = String(body.templateName ?? 'Aktivitas Terbimbing').trim();
+      const classroomStrategy = String(body.classroomStrategy ?? '').trim();
+      const offlineAlternative = String(body.offlineAlternative ?? '').trim();
+      const inclusiveAdaptation = String(body.inclusiveAdaptation ?? '').trim();
+      const pelitaLobarLink = String(body.pelitaLobarLink ?? '').trim();
+      const bsanLink = String(body.bsanLink ?? '').trim();
+
+      if (!title && !subjectTopic && !learningObjective) {
+        return res.status(400).json({
+          error:
+            'Isi minimal Judul Media, Topik Materi, atau Tujuan Pembelajaran di LK 1 sebelum mengisi template media.',
+        });
+      }
+
+      const ai = createGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error:
+            'Kunci API Gemini belum tersedia di server. Periksa pengaturan GEMINI_API_KEY pada panel Settings > Secrets.',
+        });
+      }
+
+      const prompt = [
+        'Anda adalah perancang media pembelajaran SD/MI dan fasilitator pelatihan Komdigi × INOVASI Kabupaten Lombok Barat.',
+        `Susun tepat 4 blok aktivitas untuk Editor Media Berbasis Template dengan jenis template "${templateName}" berdasarkan isian LK 1 berikut.`,
+        'Setiap blok wajib memiliki:',
+        '- section: label singkat tahapan (misal Pemantik, Eksplorasi Terbimbing, Latihan & Kolaborasi, Refleksi; atau Layar 1–4; atau Kartu 1–4 sesuai jenis template).',
+        '- heading: judul layar/aktivitas yang jelas dan menarik untuk murid SD/MI (maksimal 10 kata).',
+        '- body: instruksi konkret atau penjelasan materi yang langsung bisa ditampilkan di PID dan dipakai sebagai langkah LKPD luring (2–3 kalimat).',
+        '- teacherNote: tips panduan guru singkat yang memadukan aspek inklusif, alternatif luring, PELITA LOBAR, atau BSAN (1–2 kalimat).',
+        '',
+        'ATURAN PENTING:',
+        '- 100% sesuai topik, jenjang kelas, dan konteks LK 1 guru.',
+        '- Dilarang mengarang data statistik, skor palsu, atau nama pribadi murid.',
+        '',
+        'DATA LK 1 GURU:',
+        `- Judul Media: ${title || '(Belum diisi)'}`,
+        `- Jenjang & Kelas: ${schoolLevel} Kelas ${grade}`,
+        `- Fokus Penguatan: ${focuses}`,
+        `- Jenis Media: ${mediaType}`,
+        `- Topik / Materi: ${subjectTopic || '(Belum diisi)'}`,
+        `- Tujuan Pembelajaran: ${learningObjective || '(Belum diisi)'}`,
+        `- Kesulitan Belajar Murid: ${studentDifficulties || '(Belum diisi)'}`,
+        `- Strategi Kelas: ${classroomStrategy || '(Belum diisi)'}`,
+        `- Alternatif Luring: ${offlineAlternative || '(Belum diisi)'}`,
+        `- Penyesuaian Inklusif: ${inclusiveAdaptation || '(Belum diisi)'}`,
+        `- Kaitan PELITA LOBAR: ${pelitaLobarLink || '(Belum diisi)'}`,
+        `- Kaitan BSAN: ${bsanLink || '(Belum diisi)'}`,
+      ].join('\n');
+
+      const response = await generateJsonWithModelFallback(ai, {
+        contents: prompt,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            blocks: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  section: { type: Type.STRING },
+                  heading: { type: Type.STRING },
+                  body: { type: Type.STRING },
+                  teacherNote: { type: Type.STRING },
+                },
+                required: ['section', 'heading', 'body', 'teacherNote'],
+              },
+            },
+          },
+          required: ['blocks'],
+        },
       });
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        return res.status(502).json({
+          error: 'Model AI mengembalikan respons kosong. Silakan coba lagi.',
+        });
+      }
+
+      const parsed = parseJsonResponse<{
+        blocks?: Array<{
+          section?: string;
+          heading?: string;
+          body?: string;
+          teacherNote?: string;
+        }>;
+      }>(rawText);
+
+      const blocks = Array.isArray(parsed.blocks)
+        ? parsed.blocks
+            .slice(0, 6)
+            .map((b, idx) => ({
+              id: `blk-ai-${Date.now()}-${idx + 1}`,
+              section: String(b.section ?? `Bagian ${idx + 1}`).trim(),
+              heading: String(b.heading ?? '').trim(),
+              body: String(b.body ?? '').trim(),
+              teacherNote: String(b.teacherNote ?? '').trim(),
+            }))
+            .filter((b) => b.heading.length > 0 || b.body.length > 0)
+        : [];
+
+      if (blocks.length === 0) {
+        return res.status(502).json({
+          error: 'AI belum menghasilkan blok template yang valid.',
+        });
+      }
+
+      return res.json({ blocks });
+    } catch (err) {
+      return handleGeminiRouteError(
+        '/api/template-autofill',
+        err,
+        res,
+        'Gagal mengisi template media otomatis dengan AI.'
+      );
+    }
+  });
+
+  app.post('/api/carousel-generate', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        prompt?: string;
+        slideCount?: number;
+        footerNote?: string;
+      };
+
+      const promptText = String(body.prompt ?? '').trim();
+      const slideCount = Math.max(5, Math.min(7, Number(body.slideCount) || 7));
+      const footerNote =
+        String(body.footerNote ?? '').trim() ||
+        'Praktik Baik Guru SD/MI · Komdigi × INOVASI Lombok Barat';
+
+      if (!promptText) {
+        return res.status(400).json({
+          error: 'Data proyek atau prompt carousel tidak boleh kosong.',
+        });
+      }
+
+      const ai = createGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error:
+            'Kunci API Gemini belum tersedia di server. Periksa pengaturan GEMINI_API_KEY pada panel Settings > Secrets.',
+        });
+      }
+
+      const response = await generateJsonWithModelFallback(ai, {
+        contents: promptText,
+        systemInstruction:
+          `Anda menyusun tepat ${slideCount} halaman naskah Carousel praktik baik guru SD/MI Kabupaten Lombok Barat. ` +
+          'Hanya gunakan fakta dari catatan guru yang diberikan. Dilarang mengarang angka persentase, skor palsu, atau nama pribadi murid. ' +
+          'Setiap judul singkat (maks 8 kata) dan isi ringkas (maks 220 karakter) agar terbaca jelas pada ukuran 1080x1350 px.',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            slides: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  role: {
+                    type: Type.STRING,
+                    description:
+                      'Salah satu dari: Judul, Masalah, Aksi 1, Aksi 2, Hasil, Refleksi, Penutup',
+                  },
+                  title: { type: Type.STRING },
+                  body: { type: Type.STRING },
+                  footerNote: { type: Type.STRING },
+                },
+                required: ['role', 'title', 'body'],
+              },
+            },
+          },
+          required: ['slides'],
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        return res.status(502).json({
+          error: 'Model AI mengembalikan respons kosong untuk carousel.',
+        });
+      }
+
+      const parsed = parseJsonResponse<{
+        slides?: Array<{
+          role?: string;
+          title?: string;
+          body?: string;
+          footerNote?: string;
+        }>;
+      }>(rawText);
+
+      const slides = Array.isArray(parsed.slides)
+        ? parsed.slides.slice(0, 7).map((s) => ({
+            role: String(s.role ?? '').trim(),
+            title: String(s.title ?? '').trim(),
+            body: String(s.body ?? '').trim(),
+            footerNote: String(s.footerNote ?? footerNote).trim() || footerNote,
+          }))
+        : [];
+
+      if (slides.length === 0) {
+        return res.status(502).json({
+          error: 'Model AI belum menghasilkan slide carousel yang valid.',
+        });
+      }
+
+      return res.json({ slides });
+    } catch (err) {
+      return handleGeminiRouteError(
+        '/api/carousel-generate',
+        err,
+        res,
+        'Gagal menyusun slide carousel dengan AI.'
+      );
     }
   });
 

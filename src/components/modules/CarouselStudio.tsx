@@ -2,14 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
+  ExternalLink,
   FileArchive,
   FileImage,
   FileText,
   ImagePlus,
+  Loader2,
   Plus,
+  Sparkles,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import type {
   CarouselData,
@@ -20,11 +27,19 @@ import type {
   StudioProject,
 } from '../../types/studio';
 import {
+  buildCarouselPrompt,
+  generateLocalCarouselSlides,
+  parseCarouselAiOutputToSlides,
+  type CarouselSlideCount,
+  type CarouselSourceMode,
+} from '../../utils/carouselGenerator';
+import {
   exportCarouselAsPdf,
   exportCarouselAsZip,
   exportSlideAsPng,
   renderCarouselSlideToCanvas,
 } from '../../utils/carouselRenderer';
+import { safeParseJsonResponse } from '../../utils/lk1AutofillFallback';
 import { ChildProtectionPanel } from '../shared/ChildProtectionPanel';
 
 interface CarouselStudioProps {
@@ -84,6 +99,16 @@ export const CarouselStudio: React.FC<CarouselStudioProps> = ({
   const [isExporting, setIsExporting] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Carousel Prompt & Direct Generator state
+  const [sourceMode, setSourceMode] = useState<CarouselSourceMode>('auto');
+  const [slideCount, setSlideCount] = useState<CarouselSlideCount>(7);
+  const [customBrief, setCustomBrief] = useState('');
+  const [showPromptDrawer, setShowPromptDrawer] = useState(false);
+  const [generatedPrompt, setGeneratedPrompt] = useState('');
+  const [pastedAiOutput, setPastedAiOutput] = useState('');
+  const [isGeneratingCarousel, setIsGeneratingCarousel] = useState(false);
+  const [generateInfo, setGenerateInfo] = useState<string | null>(null);
 
   const safeIndex = Math.min(activeIndex, Math.max(0, carousel.slides.length - 1));
   const currentSlide = carousel.slides[safeIndex];
@@ -220,6 +245,144 @@ export const CarouselStudio: React.FC<CarouselStudioProps> = ({
     }
   };
 
+  const handleGeneratePrompt = () => {
+    const prompt = buildCarouselPrompt(project, {
+      slideCount,
+      sourceMode,
+      customBrief,
+    });
+    setGeneratedPrompt(prompt);
+    setShowPromptDrawer(true);
+    onNotify(
+      `Prompt Carousel (${slideCount} halaman, anti-fabrikasi) berhasil disusun dari data proyek Anda.`,
+      'success'
+    );
+  };
+
+  const handleCopyPrompt = async () => {
+    const textToCopy =
+      generatedPrompt.trim() ||
+      buildCarouselPrompt(project, { slideCount, sourceMode, customBrief });
+    if (!generatedPrompt.trim()) {
+      setGeneratedPrompt(textToCopy);
+    }
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      onNotify('Prompt Carousel disalin. Tempel di ChatGPT atau Gemini lalu bawa hasilnya ke sini.', 'success');
+    } catch {
+      onNotify('Salin manual teks prompt dari kotak di bawah ini.', 'info');
+    }
+  };
+
+  const handleApplyPastedAi = () => {
+    const parsedSlides = parseCarouselAiOutputToSlides(pastedAiOutput, project);
+    if (parsedSlides.length === 0) {
+      onNotify(
+        'Format hasil AI belum terbaca. Tempel JSON slide atau daftar "Slide 1: ..." yang dihasilkan ChatGPT/Gemini.',
+        'warning'
+      );
+      return;
+    }
+    updateCarousel({ slides: parsedSlides });
+    setActiveIndex(0);
+    setGenerateInfo(
+      `${parsedSlides.length} halaman carousel berhasil diterapkan dari hasil AI yang Bapak/Ibu tempel dan siap disunting di kanvas.`
+    );
+    onNotify(
+      `${parsedSlides.length} halaman carousel dari hasil AI berhasil dimuat ke kanvas.`,
+      'success'
+    );
+  };
+
+  const handleGenerateCarouselDirectly = async () => {
+    setIsGeneratingCarousel(true);
+    const prompt = buildCarouselPrompt(project, {
+      slideCount,
+      sourceMode,
+      customBrief,
+    });
+    setGeneratedPrompt(prompt);
+
+    const footerNote =
+      [project.teacherName.trim(), project.schoolName.trim()].filter(Boolean).join(' · ') ||
+      'Praktik Baik Guru SD/MI · Komdigi × INOVASI Lombok Barat';
+
+    const applyLocalFallback = (reason: string) => {
+      const localSlides = generateLocalCarouselSlides(project, {
+        slideCount,
+        sourceMode,
+        customBrief,
+      });
+      updateCarousel({ slides: localSlides });
+      setActiveIndex(0);
+      setGenerateInfo(
+        `${reason} ${localSlides.length} halaman carousel langsung disusun otomatis dari catatan proyek Anda (mode cerdas luring) dan bebas disunting.`
+      );
+      onNotify(
+        `Carousel ${localSlides.length} halaman berhasil dibuat langsung di aplikasi dan siap diedit.`,
+        'success'
+      );
+    };
+
+    try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        applyLocalFallback('Perangkat dalam mode luring.');
+        return;
+      }
+
+      const response = await fetch('/api/carousel-generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          slideCount,
+          footerNote,
+        }),
+      });
+
+      const parsed = await safeParseJsonResponse<{
+        slides?: Array<{ role?: string; title?: string; body?: string; footerNote?: string }>;
+        error?: string;
+      }>(response);
+
+      if (
+        parsed.ok &&
+        parsed.isJson &&
+        Array.isArray(parsed.data?.slides) &&
+        parsed.data.slides.length > 0
+      ) {
+        const aiSlides = parseCarouselAiOutputToSlides(
+          JSON.stringify({ slides: parsed.data.slides }),
+          project
+        );
+        if (aiSlides.length >= 5) {
+          updateCarousel({ slides: aiSlides });
+          setActiveIndex(0);
+          setGenerateInfo(
+            `${aiSlides.length} halaman carousel berhasil dibuat langsung oleh AI di aplikasi berdasarkan data asli LK 1 / LK 3 Anda. Periksa dan sunting setiap halaman sebelum diekspor.`
+          );
+          onNotify(
+            `Carousel ${aiSlides.length} halaman berhasil digenerate langsung di aplikasi!`,
+            'success'
+          );
+          return;
+        }
+      }
+
+      const reason =
+        parsed.status === 429
+          ? 'Kuota server AI sedang padat sementara.'
+          : !parsed.isJson || parsed.status === 404 || parsed.status === 405
+          ? 'Mode cerdas luring aktif.'
+          : 'Mode cerdas luring otomatis digunakan.';
+      applyLocalFallback(reason);
+    } catch {
+      applyLocalFallback('Koneksi ke server AI sedang tidak tersedia.');
+    } finally {
+      setIsGeneratingCarousel(false);
+    }
+  };
+
   const scanText = carousel.slides.map((s) => `${s.title} ${s.body} ${s.footerNote}`).join('\n');
 
   return (
@@ -266,6 +429,206 @@ export const CarouselStudio: React.FC<CarouselStudioProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Carousel Generator: Direct In-App Generate & Prompt AI Workflow */}
+      <section
+        data-testid="carousel-generator-panel"
+        className="rounded-xl border border-blue-200 bg-gradient-to-br from-blue-50/80 via-white to-slate-50 p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#2563EB]">
+              <Sparkles className="h-3.5 w-3.5 text-[#F5B82E]" />
+              Generator Carousel Otomatis &amp; Prompt AI
+            </p>
+            <h2 className="mt-0.5 text-base font-bold text-[#102C58]">
+              Susun 5–7 Halaman Carousel dari LK 1 / LK 3 Tanpa Mengarang Data
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Buat langsung seluruh slide di kanvas aplikasi ini dengan 1 klik, atau hasilkan prompt siap tempel ke ChatGPT / Gemini.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleGeneratePrompt}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#102C58] hover:bg-slate-50"
+            >
+              <FileText className="h-4 w-4 text-[#2563EB]" />
+              Generate Prompt Carousel
+            </button>
+            <button
+              type="button"
+              disabled={isGeneratingCarousel}
+              onClick={() => void handleGenerateCarouselDirectly()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#102C58] px-4 py-2 text-xs font-bold text-white hover:bg-[#0C2245] disabled:opacity-60"
+            >
+              {isGeneratingCarousel ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#F5B82E]" />
+              ) : (
+                <Wand2 className="h-4 w-4 text-[#F5B82E]" />
+              )}
+              {isGeneratingCarousel
+                ? 'Menyusun Carousel…'
+                : 'Generate Carousel Langsung di Aplikasi'}
+            </button>
+          </div>
+        </div>
+
+        {/* Options Row */}
+        <div className="grid gap-3 md:grid-cols-12">
+          <div className="md:col-span-4">
+            <label htmlFor="carousel-source-select" className="block text-xs font-semibold text-slate-700">
+              Sumber Isi Carousel
+            </label>
+            <select
+              id="carousel-source-select"
+              value={sourceMode}
+              onChange={(e) => setSourceMode(e.target.value as CarouselSourceMode)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+            >
+              <option value="auto">Otomatis (Gabungan LK 3 &amp; LK 1)</option>
+              <option value="media">Dari Learning Media Studio (LK 1)</option>
+              <option value="article">Dari Artikel Praktik Baik (LK 3)</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-3">
+            <label htmlFor="carousel-count-select" className="block text-xs font-semibold text-slate-700">
+              Jumlah Halaman
+            </label>
+            <select
+              id="carousel-count-select"
+              value={slideCount}
+              onChange={(e) => setSlideCount(Number(e.target.value) as CarouselSlideCount)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+            >
+              <option value={5}>5 Halaman (Ringkas)</option>
+              <option value={6}>6 Halaman (Standar)</option>
+              <option value={7}>7 Halaman (Lengkap)</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-5">
+            <label htmlFor="carousel-brief-input" className="block text-xs font-semibold text-slate-700">
+              Arahan / Fokus Tambahan Guru (opsional)
+            </label>
+            <input
+              id="carousel-brief-input"
+              type="text"
+              value={customBrief}
+              onChange={(e) => setCustomBrief(e.target.value)}
+              placeholder="Contoh: Tonjolkan kegiatan luring dan kerja sama kelompok murid"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#2563EB] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {generateInfo && (
+          <div className="flex items-start gap-2 rounded-lg border border-green-200 bg-green-50/80 px-3.5 py-2.5 text-xs text-green-900">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]" />
+            <p>{generateInfo}</p>
+          </div>
+        )}
+
+        {/* Collapsible Prompt & Paste AI Result Drawer */}
+        <div className="border-t border-blue-200/70 pt-3">
+          <button
+            type="button"
+            onClick={() => {
+              if (!showPromptDrawer && !generatedPrompt.trim()) {
+                setGeneratedPrompt(
+                  buildCarouselPrompt(project, { slideCount, sourceMode, customBrief })
+                );
+              }
+              setShowPromptDrawer((v) => !v);
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:underline"
+          >
+            {showPromptDrawer ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+            {showPromptDrawer
+              ? 'Sembunyikan Panel Prompt & Tempel Hasil AI Eksternal'
+              : 'Buka Panel Prompt & Tempel Hasil AI (ChatGPT / Gemini)'}
+          </button>
+
+          {showPromptDrawer && (
+            <div className="mt-3 grid gap-4 lg:grid-cols-2">
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="carousel-prompt-box" className="text-xs font-bold text-[#102C58]">
+                    1. Prompt Carousel Siap Salin
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPrompt()}
+                      className="inline-flex min-h-8 items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Salin Prompt
+                    </button>
+                    <a
+                      href="https://chatgpt.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#102C58] hover:bg-slate-50"
+                    >
+                      ChatGPT
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href="https://gemini.google.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#102C58] hover:bg-slate-50"
+                    >
+                      Gemini
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+                <textarea
+                  id="carousel-prompt-box"
+                  rows={7}
+                  value={generatedPrompt}
+                  onChange={(e) => setGeneratedPrompt(e.target.value)}
+                  placeholder="Klik 'Generate Prompt Carousel' untuk menyusun prompt otomatis dari proyek Anda..."
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50/70 p-2.5 font-mono text-[11px] leading-relaxed text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="carousel-ai-paste" className="text-xs font-bold text-[#102C58]">
+                    2. Tempel Hasil ChatGPT / Gemini di Sini
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!pastedAiOutput.trim()}
+                    onClick={handleApplyPastedAi}
+                    className="inline-flex min-h-8 items-center gap-1 rounded-md bg-[#2563EB] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#1D4ED8] disabled:opacity-40"
+                  >
+                    Terapkan ke Slide Carousel
+                  </button>
+                </div>
+                <textarea
+                  id="carousel-ai-paste"
+                  rows={7}
+                  value={pastedAiOutput}
+                  onChange={(e) => setPastedAiOutput(e.target.value)}
+                  placeholder='Tempel hasil JSON ({"slides": [...]}) atau teks "Slide 1: Judul..." dari ChatGPT / Gemini lalu klik "Terapkan ke Slide Carousel"...'
+                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs leading-relaxed text-slate-800 focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Slide Strip Navigation (5-7 pages) */}
       <section className="rounded-xl border border-slate-200 bg-white p-4">

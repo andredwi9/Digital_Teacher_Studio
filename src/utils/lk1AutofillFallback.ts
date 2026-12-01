@@ -1,4 +1,4 @@
-import type { LearningMediaData } from '../types/studio';
+import type { LearningMediaData, MediaTemplateBlock } from '../types/studio';
 
 export interface Lk1AutofillFields {
   classroomStrategy: string;
@@ -14,6 +14,28 @@ export interface SafeJsonResult<T> {
   isJson: boolean;
   data: T | null;
   rawText: string;
+}
+
+const DEFAULT_PLACEHOLDER_HEADINGS = new Set([
+  'pertanyaan awal di kelas',
+  'eksplorasi bersama murid',
+  'kesimpulan & umpan balik',
+  'judul aktivitas baru',
+]);
+
+/**
+ * Checks whether templateBlocks are still empty or untouched default placeholders
+ * so auto-fill can safely populate them from LK 1 without overwriting teacher edits.
+ */
+export function isDefaultOrEmptyTemplateBlocks(blocks: MediaTemplateBlock[]): boolean {
+  if (!Array.isArray(blocks) || blocks.length === 0) return true;
+  return blocks.every((blk) => {
+    const bodyEmpty = !blk.body.trim();
+    const noteEmpty = !blk.teacherNote.trim();
+    const headingNorm = blk.heading.trim().toLowerCase();
+    const isPlaceholderHeading = !headingNorm || DEFAULT_PLACEHOLDER_HEADINGS.has(headingNorm);
+    return bodyEmpty && noteEmpty && isPlaceholderHeading;
+  });
 }
 
 /**
@@ -148,3 +170,153 @@ export function generateLocalLk1Autofill(
     bsanLink,
   };
 }
+
+/**
+ * Generates 4 structured, editable MediaTemplateBlocks aligned with LK 1 Bagian A & B
+ * and tailored to the selected templateName ('Aktivitas Terbimbing', 'Eksplorasi PID', 'Kartu Belajar').
+ */
+export function generateLocalTemplateBlocks(
+  media: Pick<
+    LearningMediaData,
+    | 'title'
+    | 'schoolLevel'
+    | 'grade'
+    | 'focuses'
+    | 'subjectTopic'
+    | 'learningObjective'
+    | 'studentDifficulties'
+    | 'mediaType'
+    | 'classroomStrategy'
+    | 'offlineAlternative'
+    | 'inclusiveAdaptation'
+    | 'pelitaLobarLink'
+    | 'bsanLink'
+    | 'templateName'
+  >
+): MediaTemplateBlock[] {
+  const title = media.title.trim() || media.subjectTopic.trim() || 'Media Pembelajaran Kelas';
+  const topic = media.subjectTopic.trim() || title;
+  const objective =
+    media.learningObjective.trim() ||
+    `Murid ${media.schoolLevel} Kelas ${media.grade} memahami konsep inti ${topic} melalui contoh nyata.`;
+  const difficulty = media.studentDifficulties.trim();
+  const offlineHint =
+    media.offlineAlternative.trim() ||
+    'Gunakan kartu cetak, papan tulis kelas, atau benda konkret di sekitar sekolah bila tanpa listrik/internet.';
+  const inclusiveHint =
+    media.inclusiveAdaptation.trim() ||
+    'Gunakan huruf besar kontras tinggi, instruksi bertahap, serta berikan pilihan menjawab lisan, tulisan, atau gambar.';
+  const bsanHint =
+    media.bsanLink.trim() ||
+    'Ciptakan suasana kelas aman dan nyaman (BSAN): hargai setiap usaha murid tanpa mengejek kesalahan.';
+  const pelitaHint =
+    media.pelitaLobarLink.trim() ||
+    `Hubungkan ${topic} dengan pengalaman sehari-hari murid di lingkungan Lombok Barat (PELITA LOBAR).`;
+
+  const ts = Date.now();
+
+  if (media.templateName === 'Eksplorasi PID') {
+    return [
+      {
+        id: `blk-auto-${ts}-1`,
+        section: 'Layar 1 · Pemantik PID',
+        heading: `Amati & Tebak: ${title}`,
+        body: `Tampilkan contoh nyata tentang ${topic} di layar PID. Ajak murid ${media.schoolLevel} Kelas ${media.grade} menjawab: "Apa yang kalian lihat pada contoh ini dan di mana pernah menjumpainya di sekitar kita?"`,
+        teacherNote: `Tujuan: ${objective} · ${pelitaHint}`,
+      },
+      {
+        id: `blk-auto-${ts}-2`,
+        section: 'Layar 2 · Sentuh & Uji di PID',
+        heading: `Eksplorasi Langsung ${topic}`,
+        body: `Undang 2–3 perwakilan murid maju secara bergiliran menyentuh dan menguji media "${title}" (${media.mediaType}) di layar PID sambil menjelaskan alasan pilihannya kepada teman sekelas.${
+          difficulty ? ` Fokuskan pengamatan untuk meluruskan kendala: ${difficulty}` : ''
+        }`,
+        teacherNote: `Inklusif: ${inclusiveHint}`,
+      },
+      {
+        id: `blk-auto-${ts}-3`,
+        section: 'Layar 3 · Tantangan Kelompok',
+        heading: `Diskusi & Bukti Konsep ${topic}`,
+        body: `Dalam kelompok kecil (3–4 murid), selesaikan tantangan latihan ${topic} lalu bandingkan hasil kerja kelompok di depan layar PID atau pada lembar LKPD luring.`,
+        teacherNote: `Alternatif luring: ${offlineHint}`,
+      },
+      {
+        id: `blk-auto-${ts}-4`,
+        section: 'Layar 4 · Refleksi BSAN',
+        heading: `Kesimpulan Bersama & Cek Pemahaman`,
+        body: `Ajak murid merangkum 1 hal baru yang mereka pahami tentang ${topic} hari ini dan menandai rasa percaya diri belajar secara aman tanpa menyebut nama pribadi.`,
+        teacherNote: `Prinsip BSAN: ${bsanHint}`,
+      },
+    ];
+  }
+
+  if (media.templateName === 'Kartu Belajar') {
+    return [
+      {
+        id: `blk-auto-${ts}-1`,
+        section: 'Kartu 1 · Pengenalan',
+        heading: `Mengenal Konsep Inti: ${topic}`,
+        body: `Sisi Depan: Apa arti dan contoh sederhana dari ${topic} dalam kehidupan sehari-hari?\nSisi Belakang: ${objective}`,
+        teacherNote: `Gunakan kartu di layar PID atau cetak pada kertas manila. ${pelitaHint}`,
+      },
+      {
+        id: `blk-auto-${ts}-2`,
+        section: 'Kartu 2 · Contoh Kontekstual',
+        heading: `Cermati Contoh Nyata ${title}`,
+        body: `Sisi Depan: Amati contoh kasus ${topic} dari lingkungan sekolah atau rumah di sekitar kita.\nSisi Belakang: Jelaskan langkah demi langkah cara memahami contoh tersebut dengan bahasa sederhana murid ${media.schoolLevel} Kelas ${media.grade}.`,
+        teacherNote: difficulty
+          ? `Antisipasi kesulitan murid: ${difficulty}`
+          : `Penyesuaian inklusif: ${inclusiveHint}`,
+      },
+      {
+        id: `blk-auto-${ts}-3`,
+        section: 'Kartu 3 · Latihan Berpasangan',
+        heading: `Tantangan Tebak Cepat ${topic}`,
+        body: `Sisi Depan: Diskusikan bersama teman sebangku selama 10 detik untuk menjawab tantangan "${title}".\nSisi Belakang: Cocokkan jawaban kalian lalu ceritakan alasan pemilihan jawaban secara bergantian.`,
+        teacherNote: `Versi luring: ${offlineHint}`,
+      },
+      {
+        id: `blk-auto-${ts}-4`,
+        section: 'Kartu 4 · Refleksi & Apresiasi',
+        heading: `Pesan Kunci & Refleksi Murid`,
+        body: `Sisi Depan: Satu hal penting apa yang paling kamu ingat dari pelajaran ${topic} hari ini?\nSisi Belakang: Semua usaha belajar layak diapresiasi; terus berlatih bersama teman dengan saling menghargai.`,
+        teacherNote: `Prinsip BSAN: ${bsanHint}`,
+      },
+    ];
+  }
+
+  // Default: 'Aktivitas Terbimbing'
+  return [
+    {
+      id: `blk-auto-${ts}-1`,
+      section: 'Pemantik',
+      heading: `Pengantar Kontekstual: ${title}`,
+      body: `Hubungkan topik ${topic} dengan pengalaman sehari-hari murid ${media.schoolLevel} Kelas ${media.grade}. Tanyakan apa yang sudah murid ketahui tentang ${topic} sebelum memulai eksplorasi.`,
+      teacherNote: `Kaitan PELITA LOBAR: ${pelitaHint}`,
+    },
+    {
+      id: `blk-auto-${ts}-2`,
+      section: 'Eksplorasi Terbimbing',
+      heading: `Praktik Inti ${topic} (${media.mediaType})`,
+      body: `Bimbing murid mengeksplorasi ${topic} langkah demi langkah untuk mencapai tujuan: ${objective}${
+        difficulty ? ` Berikan contoh konkret bertahap guna membantu kesulitan murid (${difficulty}).` : ''
+      }`,
+      teacherNote: `Penyesuaian inklusif: ${inclusiveHint}`,
+    },
+    {
+      id: `blk-auto-${ts}-3`,
+      section: 'Latihan & Kolaborasi',
+      heading: `Tantangan Kelompok & Praktik Luring ${topic}`,
+      body: `Murid bekerja berpasangan atau berkelompok kecil menyelesaikan latihan, permainan edukatif, atau lembar kerja ${title} lalu menjelaskan temuan dengan bahasanya sendiri.`,
+      teacherNote: `Alternatif luring: ${offlineHint}`,
+    },
+    {
+      id: `blk-auto-${ts}-4`,
+      section: 'Refleksi',
+      heading: `Rangkuman Kelas & Cek Pemahaman BSAN`,
+      body: `Simpulkan gagasan utama ${topic} bersama seluruh kelas dan lakukan cek pemahaman secara nyaman agar guru mengetahui murid yang masih butuh pendampingan.`,
+      teacherNote: `Prinsip BSAN: ${bsanHint}`,
+    },
+  ];
+}
+

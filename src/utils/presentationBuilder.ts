@@ -39,7 +39,7 @@ export function buildInteractivePresentationDeck(project: StudioProject): Presen
   const topic = media.subjectTopic.trim() || mediaTitle;
   const focusLine = media.focuses.join(' · ') || 'Pembelajaran';
   const filledBlocks = media.templateBlocks.filter(
-    (b) => b.heading.trim().length > 0 || b.body.trim().length > 0
+    (b) => b.body.trim().length > 0 || (b.heading.trim().length > 0 && b.teacherNote.trim().length > 0)
   );
 
   const slides: PresentationSlide[] = [

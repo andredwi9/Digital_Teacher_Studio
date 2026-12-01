@@ -314,6 +314,7 @@ export interface StudentLkpdDocument {
     instruction: string;
   }>;
   visualPracticePrompt: string | null;
+  literacyVisualPrompt?: string | null;
   fractionPractice?: {
     numA: number;
     denA: number;
